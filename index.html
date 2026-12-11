@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QuickLaunch</title>
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // Apply the theme before first paint. Windows' own app theme is not
+      // always exposed through prefers-color-scheme inside WebView2, so the
+      // window background follows the media query while Rust supplies the
+      // authoritative value shortly after startup.
+      (function () {
+        var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

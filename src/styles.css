@@ -1,0 +1,1486 @@
+/* Light is the base palette; the dark overrides live in [data-theme="dark"].
+   The theme is set on <html> before first paint (see index.html) and kept in
+   sync with the Windows app theme by useSystemTheme(). */
+:root,
+:root[data-theme="light"] {
+  /* Small solid primary buttons (e.g. "添加入口"): the plain accent is too pale
+     for white text in dark mode, so they share the tray's deeper blue. */
+  --accent-solid: #1f6feb;
+  /* Translucent gutter track for the thin scrollbar; thicker platform
+     scrollbars would cover the right-hand control of a row. */
+  --scrollbar-gutter: rgba(20, 28, 45, 0.1);
+  --scrollbar-gutter-hover: rgba(20, 28, 45, 0.2);
+  --bg: #f6f7f9;
+  --bg-raised: #ffffff;
+  --bg-input: #eef0f4;
+  --line: #e1e4ea;
+  --line-strong: #cfd4dc;
+  --text: #1d2027;
+  --text-dim: #5b6270;
+  --text-faint: #8b919d;
+  --accent: #1f6feb;
+  --accent-soft: rgba(31, 111, 235, 0.1);
+  --accent-line: rgba(31, 111, 235, 0.35);
+  --danger: #c4342b;
+  --danger-soft: rgba(196, 52, 43, 0.08);
+  --danger-line: rgba(196, 52, 43, 0.28);
+  --ok: #1a7f45;
+  --on-accent: #ffffff;
+  --shadow: 0 18px 48px rgba(20, 28, 45, 0.16), 0 2px 8px rgba(20, 28, 45, 0.08);
+  --warn: #9a6700;
+  --warn-soft: rgba(154, 103, 0, 0.08);
+  --warn-line: rgba(154, 103, 0, 0.28);
+  --scrollbar-thumb: #cdd2da;
+  --scrollbar-thumb-hover: #b4bac4;
+  /* Note colours: a soft tint per semantic colour, readable in both themes. */
+  --note-yellow-soft: rgba(240, 190, 40, 0.24);
+  --note-yellow-line: rgba(220, 160, 20, 0.55);
+  --note-blue-soft: rgba(60, 140, 240, 0.16);
+  --note-blue-line: rgba(50, 120, 220, 0.45);
+  --note-green-soft: rgba(40, 170, 110, 0.16);
+  --note-green-line: rgba(30, 140, 90, 0.45);
+  --note-pink-soft: rgba(230, 90, 150, 0.16);
+  --note-pink-line: rgba(210, 60, 120, 0.42);
+  --radius: 12px;
+  --radius-sm: 8px;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --accent-solid: #1f6feb;
+  --scrollbar-gutter: rgba(255, 255, 255, 0.16);
+  --scrollbar-gutter-hover: rgba(255, 255, 255, 0.32);
+  --bg: #17181c;
+  --bg-raised: #1e2026;
+  --bg-input: #141519;
+  --line: #2b2e36;
+  --line-strong: #3a3e48;
+  --text: #e7e9ee;
+  --text-dim: #9aa0ad;
+  --text-faint: #6b7180;
+  --accent: #8ac4ff;
+  --accent-soft: rgba(138, 196, 255, 0.14);
+  --accent-line: rgba(138, 196, 255, 0.28);
+  --danger: #ff8a8a;
+  --danger-soft: rgba(255, 138, 138, 0.1);
+  --danger-line: rgba(255, 138, 138, 0.3);
+  --ok: #8fe3b0;
+  --on-accent: #0e1720;
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --warn: #e3b341;
+  --warn-soft: rgba(227, 179, 65, 0.12);
+  --warn-line: rgba(227, 179, 65, 0.32);
+  --scrollbar-thumb: #3a3e48;
+  --scrollbar-thumb-hover: #4b5060;
+  --note-yellow-soft: rgba(240, 190, 40, 0.18);
+  --note-yellow-line: rgba(240, 190, 40, 0.5);
+  --note-blue-soft: rgba(110, 170, 255, 0.16);
+  --note-blue-line: rgba(110, 170, 255, 0.45);
+  --note-green-soft: rgba(90, 210, 150, 0.14);
+  --note-green-line: rgba(90, 210, 150, 0.42);
+  --note-pink-soft: rgba(255, 130, 180, 0.14);
+  --note-pink-line: rgba(255, 130, 180, 0.4);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  position: relative;
+  user-select: none;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+.frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  /* Anchors the Ctrl+K menu and the overlay inside the window. */
+  position: relative;
+}
+
+.frame.loading {
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+}
+
+/* ----- search header ----- */
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-raised);
+  flex: none;
+}
+
+.search-icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--text-dim);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  flex: none;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 16px;
+  padding: 4px 0;
+}
+
+.search input::placeholder {
+  color: var(--text-faint);
+}
+
+.composing {
+  font-size: 11px;
+  color: var(--accent);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+  flex: none;
+}
+
+.icon-button {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  color: var(--text-dim);
+  flex: none;
+}
+
+.icon-button:hover {
+  background: var(--bg-input);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.icon-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+/* ----- results ----- */
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.results {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+}
+
+.result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.result.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.result-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--text-dim);
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.result-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.result-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* Built-in rows (clipboard) are tinted so they read as a command, not a file. */
+.result-icon.is-command {
+  color: var(--accent);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.result-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.result-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-name mark {
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.result-sub {
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.badge {
+  color: var(--accent);
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 17px;
+  flex: none;
+}
+
+/* ----- empty states & banners ----- */
+
+.empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px;
+  text-align: center;
+}
+
+.empty-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.empty-hint {
+  margin: 0 0 8px;
+  color: var(--text-dim);
+  font-size: 13px;
+  max-width: 380px;
+}
+
+.empty-inline {
+  color: var(--text-dim);
+  margin: 4px 2px 12px;
+}
+
+.banner {
+  margin: 8px 12px 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  flex: none;
+}
+
+.error {
+  color: var(--danger);
+  margin: 0;
+}
+
+.notice.error,
+.error.banner {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-line);
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.banner-action {
+  color: var(--text-dim);
+  flex: none;
+}
+
+.notice.banner {
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  color: var(--text-dim);
+}
+
+.notice.ok {
+  color: var(--ok);
+}
+
+.notice.warn {
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  color: var(--warn);
+}
+
+/* ----- status bar ----- */
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  flex: none;
+}
+
+.count-button {
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.count-button:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.statusbar .spacer {
+  flex: 1;
+}
+
+.statusbar > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+}
+
+kbd {
+  font-family: inherit;
+  font-size: 10.5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 0 5px;
+  margin-right: 3px;
+  color: var(--text-dim);
+  background: var(--bg-raised);
+}
+
+/* The header is the search box plus the entries and settings buttons; the
+   clipboard lives in the list itself. */
+
+.search {
+  gap: 8px;
+}
+
+/* ----- clipboard history ----- */
+
+.clip-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.clip {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  position: relative;
+}
+
+.clip.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.clip-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-dim);
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.clip-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.clip-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.clip-preview {
+  font-size: 13.5px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  max-height: calc(1.45em * 2);
+  word-break: break-word;
+  user-select: text;
+}
+
+.clip-preview.is-image {
+  white-space: nowrap;
+  -webkit-line-clamp: 1;
+}
+
+.clip-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.clip-pin {
+  flex: none;
+  color: var(--accent);
+  margin-top: 4px;
+}
+
+.clip-pin svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Actions stay in the layout so hovering never shifts the row; only the
+   active row shows them. The row itself stays clickable for paste. */
+.clip-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.clip-actions.is-visible {
+  display: flex;
+}
+
+.clip-actions .button {
+  padding: 2px 7px;
+  font-size: 12px;
+}
+
+.danger-text {
+  color: var(--danger);
+}
+
+.danger-text:hover {
+  border-color: var(--danger-line);
+}
+
+.clip-list-tail {
+  padding: 10px 12px 4px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.clipboard-empty {
+  flex: 1;
+}
+
+/* ----- buttons & fields ----- */
+
+.button {
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.button:hover {
+  border-color: var(--accent);
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button.primary {
+  /* Tabs already use --accent-soft / --accent text; a filled primary is the
+     only one that needs its own solid token to stay legible in both themes. */
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.button.primary:hover {
+  filter: brightness(1.06);
+}
+
+.button.ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--text-dim);
+}
+
+.button.ghost:hover {
+  color: var(--text);
+}
+
+.button.danger {
+  background: var(--danger-soft);
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+
+.button.small {
+  padding: 3px 9px;
+  font-size: 12.5px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+
+.label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.row input {
+  flex: 1;
+  min-width: 0;
+}
+
+input,
+textarea {
+  border: 1px solid var(--line);
+  background: var(--bg-input);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  outline: none;
+  width: 100%;
+}
+
+input:focus,
+textarea:focus {
+  border-color: var(--accent);
+}
+
+/* Keyboard users can tab through the settings, tabs and entry actions; a
+   visible ring is what tells them where they are. */
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+textarea {
+  resize: vertical;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12.5px;
+}
+
+.checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+select.select {
+  width: auto;
+  flex: none;
+  border: 1px solid var(--line);
+  background: var(--bg-input);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+  color: var(--text);
+}
+
+.token-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.token {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 4px 1px 9px;
+  font-size: 12px;
+  color: var(--text-dim);
+  background: var(--bg-raised);
+}
+
+.token-remove {
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 999px;
+}
+
+.token-remove:hover {
+  color: var(--danger);
+}
+
+.path-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.settings-section .spacer,
+.row > .spacer {
+  flex: 1;
+}
+
+.checkbox input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* ----- panels (settings / editor) ----- */
+
+.settings,
+.editor {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px 0;
+  height: 100%;
+}
+
+.editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.editor-head h2 {
+  margin: 0 0 2px;
+  font-size: 16px;
+}
+
+/* Header of a panel screen: the back arrow sits where the search box is on the
+   main screen, followed by the title block. */
+.head-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.head-title > div {
+  min-width: 0;
+}
+
+.back-button {
+  margin-top: 1px;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+  width: fit-content;
+}
+
+.segment {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 4px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.segment.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Sits under the title, above the scrolling body, so every settings tab stays
+   reachable without scrolling past the entry list. */
+.settings-tabs {
+  margin-bottom: 12px;
+  flex: none;
+}
+
+/* The header buttons and the entry counter must not shrink when the hint text
+   next to them wraps. */
+.settings .editor-head > .button,
+.manage-count {
+  flex: none;
+}
+
+.manage-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+/* The panel scrolls its own content and keeps the buttons in a fixed row at
+   the bottom, so they are always reachable without hiding form fields. */
+.settings,
+.editor {
+  overflow: hidden;
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.editor-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding: 12px 0 14px;
+  flex: none;
+  border-top: 1px solid var(--line);
+}
+
+.manage-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.manage-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+}
+
+.manage-item:hover {
+  background: var(--bg-raised);
+  border-color: var(--line);
+}
+
+.manage-item.is-dim {
+  opacity: 0.55;
+}
+
+.manage-item .checkbox {
+  flex: none;
+}
+
+.manage-actions,
+.confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.hotkey-recorder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.button.recording {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.hint-inline {
+  font-size: 12px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.settings-section {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* The tabs already separate the first block from the title; a second rule
+   right under them reads as an empty band. */
+.settings-section.is-first {
+  border-top: 0;
+  padding-top: 0;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 3px solid var(--bg);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* A translucent gutter so the 10px scrollbar is not mistaken for a cut-off
+   card when it only appears for a short page. */
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-gutter);
+}
+
+/* ----- view switch (启动 / 剪贴板 / 便签) ----- */
+
+/* Sits after the search box; three compact tabs, the current one in accent. */
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+
+.view-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.view-tab:hover {
+  color: var(--text);
+}
+
+.view-tab.is-on {
+  background: var(--bg-raised);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(20, 28, 45, 0.08);
+}
+
+.result-icon.is-command {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* ----- notes ----- */
+
+.note {
+  align-items: flex-start;
+}
+
+/* A colour note shows a tint on its left edge; the selected row still wins. */
+.note.is-yellow,
+.note.is-blue,
+.note.is-green,
+.note.is-pink {
+  border-left: 3px solid transparent;
+  padding-left: 8px;
+}
+
+.note.is-yellow { border-left-color: var(--note-yellow-line); }
+.note.is-blue { border-left-color: var(--note-blue-line); }
+.note.is-green { border-left-color: var(--note-green-line); }
+.note.is-pink { border-left-color: var(--note-pink-line); }
+
+.note .note-body,
+.note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.note-title {
+  font-size: 13.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-preview {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.note .tag {
+  color: var(--accent);
+}
+
+/* Long clipboard text can be expanded into the overlay. */
+.clip-preview.is-long {
+  cursor: zoom-in;
+}
+
+/* ----- note editor ----- */
+
+.note-form .row {
+  align-items: flex-end;
+}
+
+/* The row already spaces fields, and with the todo list below every 12px
+   saved keeps the form inside the 420px window. */
+.note-form .field {
+  margin-bottom: 6px;
+}
+
+.note-form .row {
+  margin-bottom: 10px;
+}
+
+.field.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.field.color-field {
+  flex: none;
+  width: 128px;
+}
+
+.note-text {
+  min-height: 110px;
+  max-height: 210px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.color-picker {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid var(--line);
+  cursor: pointer;
+  padding: 0;
+}
+
+.swatch.is-default { background: var(--bg-raised); }
+.swatch.is-yellow { background: var(--note-yellow-soft); border-color: var(--note-yellow-line); }
+.swatch.is-blue { background: var(--note-blue-soft); border-color: var(--note-blue-line); }
+.swatch.is-green { background: var(--note-green-soft); border-color: var(--note-green-line); }
+.swatch.is-pink { background: var(--note-pink-soft); border-color: var(--note-pink-line); }
+
+.swatch.is-on {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.todo-list,
+.note-read {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.todo {
+  padding: 2px 0;
+}
+
+.todo.is-done span {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+.todo .checkbox span {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Checkbox lines are display text, not a control to click. */
+.overlay .todo .checkbox {
+  cursor: default;
+}
+
+/* ----- action menu (Ctrl+K) ----- */
+
+.action-menu {
+  position: absolute;
+  right: 12px;
+  bottom: 38px;
+  min-width: 230px;
+  max-width: 320px;
+  max-height: 300px;
+  overflow-y: auto;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 4px;
+  z-index: 20;
+}
+
+.action-menu-title {
+  margin: 2px 8px 4px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.action-menu ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.action-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.action-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.action-item kbd {
+  flex: none;
+}
+
+/* ----- overlay (full text / image / note preview) ----- */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(10, 14, 22, 0.35);
+  backdrop-filter: blur(2px);
+  z-index: 30;
+}
+
+.overlay-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 100%;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.overlay-head,
+.overlay-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  flex: none;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.overlay-head {
+  border-bottom: 1px solid var(--line);
+}
+
+.overlay-head .note-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.overlay-head .spacer,
+.overlay-foot .spacer {
+  flex: 1;
+}
+
+.overlay-foot {
+  border-top: 1px solid var(--line);
+}
+
+.overlay-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+}
+
+.overlay-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  user-select: text;
+}
+
+.overlay-image {
+  display: block;
+  max-width: 100%;
+  max-height: 300px;
+  margin: 0 auto;
+  object-fit: contain;
+}
+
+.note-read-line {
+  padding: 1px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+/* ----- skills cheat sheet ----- */
+
+.skills-sheet {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.skills-groups {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.skills-groups .spacer {
+  flex: 1;
+}
+
+.skill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.skill-group:hover {
+  color: var(--text);
+  background: var(--bg-input);
+}
+
+.skill-group.is-on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.skill-group-count {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.skill-group.is-on .skill-group-count {
+  color: var(--accent);
+}
+
+.skills-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 6px 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* One compact row per skill: name, plugin and a one-line description. */
+.skill {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.skill.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.skill-name {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.skill-slash {
+  color: var(--accent);
+  margin-right: 1px;
+}
+
+.skill .kind {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+
+.skill-desc {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Detailed mode: the whole description, wrapping onto as many lines as it
+   needs (the sheet scrolls). */
+.skills-list.is-detailed .skill {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.skills-list.is-detailed .skill-name {
+  max-width: none;
+  white-space: normal;
+}
+
+.skills-list.is-detailed .skill-desc {
+  white-space: normal;
+  flex-basis: 100%;
+}
+
+/* The row's buttons float at its bottom-right so they never squeeze the text
+   on the right edge of the window. */
+.skill {
+  position: relative;
+}
+
+.skill .clip-actions {
+  position: absolute;
+  right: 6px;
+  bottom: 2px;
+  padding: 0 2px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+
+.result-name.is-clip-preview {
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.result-name.is-calc {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+/* Colour copy: a swatch before the text (#1f6feb / rgb(…)). */
+.clip-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  border-radius: 3px;
+  border: 1px solid var(--line-strong);
+  vertical-align: -1px;
+}
+
+.clip.is-files .clip-icon {
+  color: var(--warn);
+}

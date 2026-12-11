@@ -1,0 +1,322 @@
+//! Skills cheat sheet: reads the `SKILL.md` files of the agent skills
+//! installed on this machine (and of the plugins that ship skills) so the
+//! launcher can list, search and paste their invocation words.
+//!
+//! Read-only: nothing here writes to a skill folder. The scan is cached for a
+//! short while because the folders are small but there are many of them.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+/// One skill as the sheet shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillItem {
+    /// First letter for the sheet's tabs: A–Z for Latin names, "#" otherwise.
+    #[serde(default)]
+    pub letter: String,
+    /// Folder name: what `/name` and `skill:name` use.
+    pub name: String,
+    /// Frontmatter `description`, trimmed to one readable line.
+    pub description: String,
+    /// Parent skill folders this one came from (none for user skills).
+    pub plugin: Option<String>,
+    /// Absolute path of SKILL.md (opened by "打开 SKILL.md").
+    pub path: String,
+    /// Absolute path of the skill folder.
+    pub dir: String,
+}
+
+/// A skill folder that exists on this machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRoot {
+    pub path: String,
+    pub label: String,
+}
+
+/// Folders scanned on every start. Missing ones are simply skipped.
+pub fn default_roots() -> Vec<(PathBuf, &'static str)> {
+    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    vec![
+        (home.join(".agents").join("skills"), "用户技能"),
+        (home.join(".zcode").join("skills"), "ZCode 技能"),
+    ]
+}
+
+/// Every skill folder under a root: `<root>/<skill>/SKILL.md` plus the
+/// `plugin:skill` layout `<root>/<plugin>/skills/<skill>/SKILL.md`.
+pub fn scan_root(root: &Path) -> Vec<SkillItem> {
+    let mut items = Vec::new();
+    let mut candidates = vec![root.to_path_buf()];
+    let nested = root.join("skills");
+    if nested.is_dir() {
+        candidates.push(nested);
+    }
+    let mut entries: Vec<fs::DirEntry> = Vec::new();
+    for dir in candidates {
+        if let Ok(list) = fs::read_dir(dir) {
+            entries.extend(list.flatten());
+        }
+    }
+    for entry in entries {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        // A skill: <root>/<name>/SKILL.md.
+        let direct = path.join("SKILL.md");
+        if direct.is_file() {
+            if let Some(item) = read_skill(&direct, None) {
+                items.push(item);
+            }
+        }
+        // Plugin skills: <root>/<plugin>/skills/<name>/SKILL.md.
+        let nested = path.join("skills");
+        if let Ok(children) = fs::read_dir(&nested) {
+            let plugin_name = path.file_name().map(|n| n.to_string_lossy().to_string());
+            for child in children.flatten() {
+                let file = child.path().join("SKILL.md");
+                if !file.is_file() {
+                    continue;
+                }
+                if let Some(item) = read_skill(&file, plugin_name.clone()) {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Parses the YAML frontmatter `name` and `description` from a SKILL.md.
+pub fn read_skill(file: &Path, plugin: Option<String>) -> Option<SkillItem> {
+    let text = fs::read_to_string(file).ok()?;
+    let (name, description) = frontmatter(&text)?;
+    let dir = file.parent()?.to_path_buf();
+    let fallback = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let name = if name.is_empty() { fallback } else { name };
+    let letter = name
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "#".to_string());
+    Some(SkillItem {
+        letter,
+        name,
+        description,
+        plugin,
+        path: file.display().to_string(),
+        dir: dir.display().to_string(),
+    })
+}
+
+/// Reads `name:` and `description:` from a leading `---` block. Descriptions
+/// may span lines (YAML folded scalars); they are joined into one line.
+pub fn frontmatter(text: &str) -> Option<(String, String)> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut in_description = false;
+    for line in lines {
+        let trimmed = line.trim_end();
+        if trimmed == "---" {
+            break;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            in_description = false;
+            if let Some(value) = trimmed.strip_prefix("name:") {
+                name = unquote(value);
+            } else if let Some(value) = trimmed.strip_prefix("description:") {
+                let value = unquote(value);
+                in_description = true;
+                description.push_str(&value);
+            }
+        } else if in_description {
+            let part = trimmed.trim();
+            if !part.is_empty() {
+                if !description.is_empty() && !description.ends_with(' ') {
+                    description.push(' ');
+                }
+                description.push_str(part);
+            }
+        }
+    }
+    Some((name.trim().to_string(), clean_description(&description)))
+}
+
+fn unquote(value: &str) -> String {
+    let value = value.trim();
+    let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+    let value = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).unwrap_or(value);
+    value.replace("\\n", " ").replace('\n', " ")
+}
+
+/// First sentence, at most 160 characters: the sheet is a cheat sheet.
+pub fn clean_description(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let full: Vec<char> = text.chars().collect();
+    // First sentence: ends at a period followed by a space and a capital
+    // letter (not "v0.8.1" / "e.g."), or at an ideographic full stop that is
+    // followed by more text.
+    let mut end: Option<usize> = None;
+    for index in 0..full.len() {
+        if full[index] as u32 == 0x3002 && index + 1 < full.len() {
+            end = Some(index);
+            break;
+        }
+        let next_is_capital = full.get(index + 2).is_some_and(|c| c.is_uppercase());
+        if full[index] == '.' && full.get(index + 1) == Some(&' ') && next_is_capital {
+            end = Some(index);
+            break;
+        }
+    }
+    let sentence: &[char] = match end {
+        Some(index) if index > 2 => &full[..index],
+        _ => &full,
+    };
+    if sentence.len() > 160 {
+        // 157 characters + "...": the sheet shows 160 characters at most.
+        let head = sentence[..157].iter().collect::<String>();
+        format!("{}...", head.trim_end())
+    } else {
+        sentence.iter().collect::<String>().trim().to_string()
+    }
+}
+
+/// Cached view of every root. The cache is dropped when the app asks for a
+/// refresh or after `STALE`.
+pub struct SkillCache {
+    inner: Mutex<Option<(Instant, Vec<SkillItem>)>>,
+}
+
+const STALE: Duration = Duration::from_secs(300);
+
+impl SkillCache {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(None),
+        }
+    }
+
+    /// All skills, from the cache when it is fresh and `force` is false.
+    pub fn list(&self, roots: &[(PathBuf, &'static str)], force: bool) -> Vec<SkillItem> {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some((at, items)) = inner.as_ref() {
+            if !force && at.elapsed() < STALE {
+                return items.clone();
+            }
+        }
+        let mut items: Vec<SkillItem> = roots.iter().flat_map(|(root, _)| scan_root(root)).collect();
+        items.sort_by(|a, b| a.name.cmp(&b.name).then(a.plugin.cmp(&b.plugin)));
+        *inner = Some((Instant::now(), items.clone()));
+        items
+    }
+
+    /// The roots that actually exist, for the sheet's footer.
+    pub fn roots(&self, roots: &[(PathBuf, &'static str)]) -> Vec<SkillRoot> {
+        roots
+            .iter()
+            .filter(|(path, _)| path.is_dir())
+            .map(|(path, label)| SkillRoot {
+                path: path.display().to_string(),
+                label: label.to_string(),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("quicklaunch-skills-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_skill(root: &Path, rel: &str, front: &str) {
+        let dir = root.join(rel);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), front).unwrap();
+    }
+
+    #[test]
+    fn frontmatter_reads_name_and_folded_description() {
+        let text = "---\nname: tdd\ndescription: First line of the description\n  that continues on the next line\nother: x\n---\n# Body\n";
+        let (name, description) = frontmatter(text).unwrap();
+        assert_eq!(name, "tdd");
+        assert_eq!(description, "First line of the description that continues on the next line");
+        assert!(frontmatter("# no frontmatter").is_none());
+    }
+
+    #[test]
+    fn folded_frontmatter_keys_stay_literal() {
+        let sep = [0x0a as u8].iter().map(|byte| *byte as char).collect::<String>();
+        let note = ["name: tdd", "description: First line", "  and the rest", "other: x"].join(&sep);
+        let text = ["---", note.as_str(), "---"].join(&sep);
+        let (name, text_description) = frontmatter(&text).unwrap();
+        assert_eq!(name, "tdd", "text was {:?}", text);
+        assert_eq!(text_description, "First line and the rest");
+    }
+
+    #[test]
+    fn description_is_cut_to_one_sentence() {
+        assert_eq!(clean_description("Short and sweet. More text follows."), "Short and sweet");
+        assert_eq!(clean_description("中文描述。后面还有。"), "中文描述");
+        let long = clean_description(&"x".repeat(300));
+        assert_eq!(long.chars().count(), 160);
+        assert!(long.ends_with("..."));
+    }
+
+    #[test]
+    fn scan_finds_user_and_plugin_layouts() {
+        let root = temp_dir("scan");
+        write_skill(&root, "tdd", "---\nname: tdd\ndescription: Test first.\n---\n");
+        write_skill(
+            &root,
+            "github/skills/pr",
+            "---\nname: pr\ndescription: Open a pull request.\n---\n",
+        );
+        // A folder without SKILL.md and a skill without frontmatter are skipped.
+        fs::create_dir_all(root.join("empty")).unwrap();
+        write_skill(&root, "broken", "# no frontmatter\n");
+        let items = scan_root(&root);
+        let names: Vec<&str> = items.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["pr", "tdd"]);
+        assert_eq!(items[0].plugin.as_deref(), Some("github"));
+        assert!(items[0].path.ends_with("SKILL.md"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_reuses_and_refreshes() {
+        let root = temp_dir("cache");
+        write_skill(&root, "a", "---\nname: alpha\ndescription: A.\n---\n");
+        let cache = SkillCache::new();
+        let roots = vec![(root.clone(), "test")];
+        assert_eq!(cache.list(&roots, false).len(), 1);
+        write_skill(&root, "b", "---\nname: beta\ndescription: B.\n---\n");
+        assert_eq!(cache.list(&roots, false).len(), 1, "fresh cache is reused");
+        assert_eq!(cache.list(&roots, true).len(), 2, "force rescans");
+        assert_eq!(cache.roots(&roots).len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
