@@ -2,16 +2,16 @@
 * text=auto eol=lf
 
 # 二进制文件：不做换行转换，也不做 diff
-*.png binary
-*.ico binary
-*.jpg binary
-*.jpeg binary
-*.gif binary
-*.webp binary
-*.zip binary
-*.exe binary
-*.dll binary
-*.woff binary
-*.woff2 binary
-*.ttf binary
-*.wasm binary
+*.png binary -text
+*.ico binary -text
+*.jpg binary -text
+*.jpeg binary -text
+*.gif binary -text
+*.webp binary -text
+*.zip binary -text
+*.exe binary -text
+*.dll binary -text
+*.woff binary -text
+*.woff2 binary -text
+*.ttf binary -text
+*.wasm binary -text
