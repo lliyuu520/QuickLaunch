@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { NoteColor, NoteDraft, NoteItem } from "../lib/types";
 import { cx } from "../lib/dom";
+import { errorText } from "../lib/errors";
 import { NOTE_COLORS, NOTE_COLOR_LABEL, hasSnippets, noteLines } from "../lib/notes";
 import { BackButton } from "./BackButton";
 
@@ -97,7 +98,7 @@ export function NoteEditor({ note, onSave, onCancel, onCopy, onPaste, onDelete, 
         })
         .catch((error) => {
           setSaved(false);
-          setMessage({ kind: "error", text: String(error) });
+          setMessage({ kind: "error", text: errorText(error) });
         });
     }, 500);
     saveTimer.current = timer;
@@ -112,7 +113,7 @@ export function NoteEditor({ note, onSave, onCancel, onCopy, onPaste, onDelete, 
 
   const run = (action: () => Promise<void>) => {
     setMessage(null);
-    action().catch((error) => setMessage({ kind: "error", text: String(error) }));
+    action().catch((error) => setMessage({ kind: "error", text: errorText(error) }));
   };
 
   /** Todo clicks flush any pending edits first so toggling within the 500ms
@@ -143,7 +144,7 @@ export function NoteEditor({ note, onSave, onCancel, onCopy, onPaste, onDelete, 
       setContent(updated.content);
       setSaved(true);
     } catch (error) {
-      setMessage({ kind: "error", text: String(error) });
+      setMessage({ kind: "error", text: errorText(error) });
     }
   };
 

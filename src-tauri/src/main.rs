@@ -217,7 +217,12 @@ fn run_setup(
     let store = app.state::<Store>();
     let spec = store.snapshot().hotkey;
     match hotkey.apply(&spec) {
-        Ok(h) => shell::log_line(&format!("hotkey '{spec}' registered id={}", h.id())),
+        Ok(h) => {
+            shell::log_line(&format!("hotkey '{spec}' registered id={}", h.id()));
+            // `apply` already synced them; this covers a config whose direct
+            // hotkeys were added while the main one stayed the same.
+            hotkey.sync_directs();
+        }
         Err(e) => {
             shell::log_line(&format!("initial hotkey '{spec}' failed: {e}"));
             hotkey.register_fallback();

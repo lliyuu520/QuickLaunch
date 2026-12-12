@@ -56,6 +56,29 @@ pub struct LauncherConfig {
     pub entries: Vec<LauncherEntry>,
     #[serde(default)]
     pub clipboard: ClipboardSettings,
+    /// Optional extra global hotkeys that open the window straight into a view
+    /// (D.4 C.4). Empty means "not registered"; the main hotkey is unchanged.
+    #[serde(default)]
+    pub direct_hotkeys: DirectHotkeys,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DirectHotkeys {
+    pub history: String,
+    pub notes: String,
+    pub skills: String,
+}
+
+impl DirectHotkeys {
+    /// The three slots with their spec, used to register and release.
+    pub fn slots(&self) -> [(&'static str, &str); 3] {
+        [
+            ("history", &self.history),
+            ("notes", &self.notes),
+            ("skills", &self.skills),
+        ]
+    }
 }
 
 fn default_hotkey() -> String {
@@ -69,6 +92,7 @@ impl Default for LauncherConfig {
             hotkey: default_hotkey(),
             entries: Vec::new(),
             clipboard: ClipboardSettings::default(),
+            direct_hotkeys: DirectHotkeys::default(),
         }
     }
 }
@@ -353,6 +377,11 @@ mod tests {
         let report = store.load_report();
         assert!(report.error.is_none());
         assert_eq!(report.config.hotkey, DEFAULT_HOTKEY);
+        // A config written before the direct hotkeys existed stays valid, and
+        // they start out switched off.
+        assert!(report.config.direct_hotkeys.slots().iter().all(|(_, spec)| spec.is_empty()));
+        let json = serde_json::to_string(&report.config).unwrap();
+        assert!(json.contains("\"directHotkeys\""));
         assert!(report.config.entries.is_empty());
     }
 

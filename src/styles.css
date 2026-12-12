@@ -927,6 +927,24 @@ select.select {
   flex-wrap: wrap;
 }
 
+/* Direct hotkey rows: fixed-width name, recorder, then the editable spec. */
+.direct-label {
+  flex: none;
+  width: 68px;
+}
+
+/* Compact recorder (settings rows): one button line, hint on the next. */
+.hotkey-recorder.is-compact {
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.hotkey-recorder.is-compact .hint {
+  font-size: 11px;
+}
+
 .button.recording {
   border-color: var(--accent);
   color: var(--accent);

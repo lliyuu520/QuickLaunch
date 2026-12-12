@@ -1,5 +1,6 @@
 //! Single-instance guard, tray icon, global hotkey and window show/hide.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -64,48 +65,7 @@ fn on_tray_menu(app: &AppHandle, id: &str) {
             }
         }
         MENU_QUIT => app.exit(0),
-        MENU_HISTORY => {
-            // An open window just switches view; a hidden one is shown.
-            let open = app.get_webview_window(MAIN_WINDOW).filter(|window| {
-                window.is_visible().unwrap_or(false)
-            });
-            match open {
-                Some(window) => {
-                    win::force_foreground(&window);
-                    let _ = window.set_focus();
-                    let _ = app.emit_to(MAIN_WINDOW, "launcher://open-history", ());
-                }
-                None => show_window_with(app, Some(tray_mode(id))),
-            }
-        }
-        MENU_NOTES => {
-            // Same rule as the history entry: switch an open window, show a
-            // hidden one.
-            let open = app.get_webview_window(MAIN_WINDOW).filter(|window| {
-                window.is_visible().unwrap_or(false)
-            });
-            match open {
-                Some(window) => {
-                    win::force_foreground(&window);
-                    let _ = window.set_focus();
-                    let _ = app.emit_to(MAIN_WINDOW, "launcher://open-notes", ());
-                }
-                None => show_window_with(app, Some(ShowMode::Notes)),
-            }
-        }
-        MENU_SKILLS => {
-            let open = app.get_webview_window(MAIN_WINDOW).filter(|window| {
-                window.is_visible().unwrap_or(false)
-            });
-            match open {
-                Some(window) => {
-                    win::force_foreground(&window);
-                    let _ = window.set_focus();
-                    let _ = app.emit_to(MAIN_WINDOW, "launcher://open-skills", ());
-                }
-                None => show_window_with(app, Some(ShowMode::Skills)),
-            }
-        }
+        MENU_HISTORY | MENU_NOTES | MENU_SKILLS => open_view(app, tray_mode(id)),
         MENU_RECORD => crate::commands::toggle_history_from_tray(app),
         MENU_DEFAULT_HISTORY => crate::commands::set_default_view_from_tray(app),
         _ => {}
@@ -133,6 +93,10 @@ pub struct HotkeyState {
     error: Mutex<Option<String>>,
     /// Backup hotkey registered only while the configured one is unavailable.
     fallback: Mutex<Option<HotKey>>,
+    /// Optional hotkeys that open one view directly, keyed by slot
+    /// ("history" / "notes" / "skills"). Main and backup ids are reserved so a
+    /// slot can never steal them.
+    directs: Mutex<HashMap<&'static str, HotKey>>,
 }
 
 impl HotkeyState {
@@ -143,6 +107,7 @@ impl HotkeyState {
             current: Mutex::new(None),
             error: Mutex::new(None),
             fallback: Mutex::new(None),
+            directs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -171,6 +136,7 @@ impl HotkeyState {
                 }
                 *current = Some(next);
                 *self.error.lock().unwrap() = None;
+                self.sync_directs();
                 // The configured hotkey works again; drop the backup so the
                 // app never holds two global hotkeys.
                 if let Some(backup) = self.fallback.lock().unwrap().take() {
@@ -221,6 +187,96 @@ impl HotkeyState {
         *self.fallback.lock().unwrap()
     }
 
+    /// Brings the direct-view hotkeys in line with the config: a new spec is
+    /// registered before the old one for the same slot is dropped, so an edit
+    /// that turns out to be taken leaves the previous key working. Returns a
+    /// message per slot that failed.
+    pub fn sync_directs(&self) -> Vec<String> {
+        let wanted = self
+            .app
+            .try_state::<crate::config::Store>()
+            .map(|store| store.snapshot().direct_hotkeys)
+            .unwrap_or_default();
+        let mut errors = Vec::new();
+        let mut held = self.directs.lock().unwrap();
+        for (slot, spec) in wanted.slots() {
+            let spec = spec.trim();
+            if spec.is_empty() {
+                if let Some(old) = held.remove(slot) {
+                    let _ = self.app.global_shortcut().unregister(old);
+                }
+                continue;
+            }
+            let parsed = match parse_hotkey(spec) {
+                Ok(hotkey) => hotkey,
+                Err(e) => {
+                    errors.push(format!(
+                        "{}快捷键无效：{e}{}",
+                        direct_label(slot),
+                        keep_note(&held, slot)
+                    ));
+                    continue;
+                }
+            };
+            if held.get(slot) == Some(&parsed) {
+                continue;
+            }
+            if self.reserved(slot, parsed, &held) {
+                errors.push(format!(
+                    "{}快捷键 {spec} 与主快捷键或其他直达键冲突{}",
+                    direct_label(slot),
+                    keep_note(&held, slot)
+                ));
+                continue;
+            }
+            match self.app.global_shortcut().register(parsed) {
+                Ok(()) => {
+                    if let Some(old) = held.insert(slot, parsed) {
+                        let _ = self.app.global_shortcut().unregister(old);
+                    }
+                    log_line(&format!("direct hotkey {slot} '{spec}' registered"));
+                }
+                Err(e) => {
+                    let detail = e.to_string();
+                    log_line(&format!("direct hotkey {slot} '{spec}' failed: {detail}"));
+                    errors.push(format!(
+                        "{}快捷键 {spec} 注册失败：{detail}{}",
+                        direct_label(slot),
+                        keep_note(&held, slot)
+                    ));
+                }
+            }
+        }
+        errors
+    }
+
+    /// True when `candidate` would collide with the main or backup hotkey, or
+    /// with a direct hotkey held by another slot.
+    fn reserved(
+        &self,
+        slot: &str,
+        candidate: HotKey,
+        held: &HashMap<&'static str, HotKey>,
+    ) -> bool {
+        if self.current() == Some(candidate) || self.fallback() == Some(candidate) {
+            return true;
+        }
+        held.iter().any(|(other, hotkey)| *other != slot && *hotkey == candidate)
+    }
+
+    /// The slot a pressed hotkey belongs to, if it is a direct-view hotkey.
+    ///
+    /// Unlike the remains, this runs on the hotkey callback thread, so the lock
+    /// is taken unconditionally instead of unwrapping: a poisoned lock (after a
+    /// panic in another thread) must not take the hotkey handler down.
+    pub fn direct_for(&self, id: u32) -> Option<&'static str> {
+        let held = match self.directs.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        held.iter().find(|(_, hotkey)| hotkey.id() == id).map(|(slot, _)| *slot)
+    }
+
     /// Unregisters the main and backup hotkeys; used when the app exits.
     pub fn release(&self) {
         if let Some(current) = self.current.lock().unwrap().take() {
@@ -228,6 +284,9 @@ impl HotkeyState {
         }
         if let Some(fallback) = self.fallback.lock().unwrap().take() {
             let _ = self.app.global_shortcut().unregister(fallback);
+        }
+        for (_, hotkey) in self.directs.lock().unwrap().drain() {
+            let _ = self.app.global_shortcut().unregister(hotkey);
         }
     }
 }
@@ -252,6 +311,54 @@ pub fn on_hotkey_event(app: &AppHandle, event: ShortcutEvent) {
             "launcher://hotkey-warning",
             state.last_error().unwrap_or_default(),
         );
+    } else if let Some(slot) = state.direct_for(event.id) {
+        open_view(app, direct_mode(slot));
+    }
+}
+
+/// Shows the window if hidden and switches it to `mode`, so a direct hotkey
+/// behaves like the tray entry for the same view.
+fn open_view(app: &AppHandle, mode: ShowMode) {
+    let open = app
+        .get_webview_window(MAIN_WINDOW)
+        .filter(|window| window.is_visible().unwrap_or(false));
+    match open {
+        Some(window) => {
+            win::force_foreground(&window);
+            let _ = window.set_focus();
+            let event = match mode {
+                ShowMode::History => "launcher://open-history",
+                ShowMode::Notes => "launcher://open-notes",
+                ShowMode::Skills => "launcher://open-skills",
+                ShowMode::Search => return,
+            };
+            let _ = app.emit_to(MAIN_WINDOW, event, ());
+        }
+        None => show_window_with(app, Some(mode)),
+    }
+}
+
+/// Suffix for a failed direct-hotkey message: names the key that still works.
+fn keep_note(held: &HashMap<&'static str, HotKey>, slot: &str) -> String {
+    match held.get(slot) {
+        Some(hotkey) => format!("，仍使用原快捷键 {}", hotkey_label(hotkey)),
+        None => "，该直达键未启用".to_string(),
+    }
+}
+
+fn direct_mode(slot: &str) -> ShowMode {
+    match slot {
+        "history" => ShowMode::History,
+        "notes" => ShowMode::Notes,
+        _ => ShowMode::Skills,
+    }
+}
+
+pub(crate) fn direct_label(slot: &str) -> &'static str {
+    match slot {
+        "history" => "剪贴板",
+        "notes" => "便签",
+        _ => "Skills",
     }
 }
 

@@ -33,18 +33,44 @@ pub fn save_config(
     if config.hotkey != previous.hotkey {
         hotkey.apply(&config.hotkey)?;
     }
+    // Malformed optional hotkeys are rejected up front; registration failures
+    // (taken by another app) are reported below instead of failing the save,
+    // since the rest of the settings are unrelated to them.
+    for (slot, spec) in config.direct_hotkeys.slots() {
+        let spec = spec.trim();
+        if !spec.is_empty() {
+            shell::parse_hotkey(spec).map_err(|e| {
+                format!("{}快捷键格式不正确：{spec}（{e}）", shell::direct_label(slot))
+            })?;
+        }
+    }
+    // Store trimmed specs so the UI shows exactly what gets registered.
+    config.direct_hotkeys = config::DirectHotkeys {
+        history: config.direct_hotkeys.history.trim().to_string(),
+        notes: config.direct_hotkeys.notes.trim().to_string(),
+        skills: config.direct_hotkeys.skills.trim().to_string(),
+    };
     config.clipboard.normalize();
     if config.clipboard.notes_dir != previous.clipboard.notes_dir {
         notes::set_markdown_dir(&config.clipboard.notes_dir);
     }
     let saved = store.save(config)?;
     shell::log_line("config saved");
+    let hotkey_warnings = hotkey.sync_directs();
     if saved.clipboard.history && !previous.clipboard.history {
         clipboard::record_now(&app);
     }
     let _ = app.emit_history();
     // Re-read the stored hotkey so the UI shows what is actually registered.
     let _ = app.emit_hotkey(&saved.hotkey);
+    if !hotkey_warnings.is_empty() {
+        use tauri::Emitter;
+        let _ = app.emit_to(
+            shell::MAIN_WINDOW,
+            "launcher://hotkey-warning",
+            hotkey_warnings.join("；"),
+        );
+    }
     Ok(saved)
 }
 

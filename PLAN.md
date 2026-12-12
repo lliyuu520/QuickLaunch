@@ -25,7 +25,7 @@
 | --- | --- |
 | 技术栈 | Tauri 2.13 / Rust 1.94 / React 19 / Vite 7，无 Node 常驻运行时 |
 | 核心后端 | `config.rs` 配置存储、`launch.rs` 启动与图标缓存、`shell.rs` 窗口/托盘/快捷键、`discover.rs` 系统应用扫描、`win.rs` Win32 集成、`win_clip.rs` 剪贴板/位图、`clipboard.rs` 剪贴板历史、`commands.rs` IPC |
-| 测试 | Rust 60 项（配置、快捷键解析、主题读取、失焦隐藏判定、扫描过滤与去重、缓存、剪贴板去重/上限/敏感识别/忽略列表/损坏隔离、便签存储与片段、剪贴板语义动作），前端 vitest 36 项（搜索 + 剪贴板过滤/清洗/颜色/文件 + 命令聚合 + 便签工具 + 计算器 + 快捷链接 + 高亮） |
+| 测试 | Rust 60 项（配置、快捷键解析、主题读取、失焦隐藏判定、扫描过滤与去重、缓存、剪贴板去重/上限/敏感识别/忽略列表/损坏隔离、便签存储与片段、剪贴板语义动作），前端 vitest 40 项（搜索 + 剪贴板过滤/清洗/颜色/文件 + 命令聚合 + 便签工具 + 计算器 + 快捷链接 + 高亮 + 错误文本） |
 | 构建 | 前端 `npm run build`、`cargo check` / `cargo test` 均通过（2026-12-11） |
 | 交付物 | `src-tauri/target/release/quicklaunch.exe`；设置 `QL_PORTABLE=1` 时配置放在 exe 同目录 |
 
@@ -167,6 +167,18 @@
 - **实测通过**：7 类剪贴板内容（文本/颜色/JSON/时间戳/文件/图片/长文本）；`password:` 与 24 位随机串被过滤；颜色色块；复制回写；计算器首行；技能 47 个与分组计数；设置 6 个页签（快捷键/剪贴板/便签/搜索/数据/常规）；浅深色跟随（约 20 秒内）；安装包装/卸。
 - **未能在真机复现的问题**：用 CDP 点击“新建便签”后偶尔出现 `TypeError: Converting circular structure to JSON … HTMLButtonElement` 的横幅，并伴随列表视图。已排除 bridge、IPC 包装、笔记 IPC（`notes_view`/`capture_note`/`delete_note` 均正常）；直接调用 React 的 `onClick` 属性可以正常打开编辑器。怀疑是 CDP 合成点击与失焦保护交互，留给用户用真实鼠标复验。
 - **启动隔离**：setup 改为独立线程 + `catch_unwind`，初始化失败只写日志。
+
+### 2.14 C.4 独立直达热键与错误提示收敛（2026-12-12 下午）
+
+- **直达热键**（`config.rs::DirectHotkeys` + `shell.rs::HotkeyState`）：`launcher.json` 新增 `directHotkeys: { history, notes, skills }`，留空即不注册；默认全关，主快捷键不变。
+  - 注册：`sync_directs` 按槽位比对，新组合注册成功后才注销旧的；与主键、备用键或另一槽位重复时跳过并给出提示；格式错误在保存前拒绝（不发请求给操作系统）。
+  - 触发：`on_hotkey_event` 先认主键/备用键，再认直达键；直达键与托盘同名项走同一个 `open_view`（窗口已开则切到该视图，未开则带视图显示），托盘三处重复分支一并合并进 `open_view`。
+  - 保存：`save_config` 保存后统一 `sync_directs`；注册失败（被别的程序占用）只发 `launcher://hotkey-warning`，不影响其余设置保存。
+  - 设置页「快捷键」新增「直达快捷键（可选，默认关闭）」三行，录制器与输入框都可改，逐行「清空」+ 统一「保存直达快捷键」。
+- **错误提示收敛**（`src/lib/errors.ts`）：原先 27 处 `String(error)` 在非 IPC 错误（如传成 DOM 事件、循环引用对象）时显示 `[object Object]` 或 `TypeError: Converting circular structure to JSON`。改为 `errorText()`：字符串原样、`Error` 取 `message`、DOM 事件显示「操作失败（事件：类型）」、其余落到「操作失败」。
+- **IPC 错误统一成 `Error`**（`api.ts::call`）：Tauri 命令失败时以字符串 reject，控制台每条都刷 “This is not an Error instance” 警告；`call()` 把它包成 `Error`（保留原文），调用方与 `errorText` 都不受影响。
+
+验证：`cargo test` **60 项**、`npm test` **40 项**、`npm run build`、`cargo build` 通过；设置页直达快捷键区块浅/深色无头截图 `.tmp-preview/direct-hotkeys-full-{light,dark}.png`（600×420 下三行不溢出）。真机注册/触发未验收。
 
 ## 3. 待办
 
