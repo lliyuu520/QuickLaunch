@@ -72,15 +72,18 @@ function keyName(code: string): string | null {
 interface Props {
   value: string;
   onChange: (value: string) => void;
+  /** Two-line layout inside a settings row: the button sits on the first line
+   * and the key hint on the second, so the field beside it keeps its width. */
+  compact?: boolean;
 }
 
 /** Read-only recorder field: focus it and press the wanted combination. */
-export function HotkeyRecorder({ value, onChange }: Props) {
+export function HotkeyRecorder({ value, onChange, compact = false }: Props) {
   const [recording, setRecording] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
 
   return (
-    <div className="hotkey-recorder">
+    <div className={compact ? "hotkey-recorder is-compact" : "hotkey-recorder"}>
       <button
         type="button"
         className={recording ? "button recording" : "button"}

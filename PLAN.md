@@ -25,7 +25,7 @@
 | --- | --- |
 | 技术栈 | Tauri 2.13 / Rust 1.94 / React 19 / Vite 7，无 Node 常驻运行时 |
 | 核心后端 | `config.rs` 配置存储、`launch.rs` 启动与图标缓存、`shell.rs` 窗口/托盘/快捷键、`discover.rs` 系统应用扫描、`win.rs` Win32 集成、`win_clip.rs` 剪贴板/位图、`clipboard.rs` 剪贴板历史、`commands.rs` IPC |
-| 测试 | Rust 58 项（配置、快捷键解析、主题读取、失焦隐藏判定、扫描过滤与去重、缓存、剪贴板去重/上限/敏感识别/忽略列表/损坏隔离、便签存储与片段、剪贴板语义动作），前端 vitest 36 项（搜索 + 剪贴板过滤/清洗/颜色/文件 + 命令聚合 + 便签工具 + 计算器 + 快捷链接 + 高亮） |
+| 测试 | Rust 60 项（配置、快捷键解析、主题读取、失焦隐藏判定、扫描过滤与去重、缓存、剪贴板去重/上限/敏感识别/忽略列表/损坏隔离、便签存储与片段、剪贴板语义动作），前端 vitest 40 项（搜索 + 剪贴板过滤/清洗/颜色/文件 + 命令聚合 + 便签工具 + 计算器 + 快捷链接 + 高亮 + 错误文本） |
 | 构建 | 前端 `npm run build`、`cargo check` / `cargo test` 均通过（2026-12-11） |
 | 交付物 | `src-tauri/target/release/quicklaunch.exe`；设置 `QL_PORTABLE=1` 时配置放在 exe 同目录 |
 
@@ -146,6 +146,39 @@
 - **多词高亮**：`Highlight` 改为按词逐段高亮（大小写不敏感、重叠不重复），名称靠关键词命中时显示「关键词 xxx」徽标。
 - **主列表聚合剪贴板**：输入 ≥2 个字符后，匹配的文本剪贴条目以「剪贴板」行附在结果下方，回车即复制；图片和文件条目不进聚合。
 - 验证：`cargo test` **58 项**、`vitest` **36 项**、`npm run build` 通过；截图为 `.tmp-preview/clip-light-clip-colour.png`、`clip-light-clip-aggregate.png`。实机（Explorer 复制文件、粘贴回文件夹）未验收。
+
+### 2.12 真机验收与发布准备（2026-12-12）
+
+在用户电脑空闲时用 **debug 构建 + DevTools 协议**驱动真实窗口（不伪造 IPC），并完成安装包验收：
+
+- **可调试的真实窗口**：进程环境里设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<端口>` 后，任何构建都能用 DevTools 协议查看真实窗口（DOM/点击/截图）。临时加过的 `QL_DEBUG_URL` 开关与页面桥已全部移除，验收只用真实 IPC。
+- **验收结果（便携实例，实际剪贴板）**：文本/颜色/JSON/时间戳/文件/图片 7 类内容全部入历史；`password:` 与 24 位随机串被过滤；最大内存增长约 1 MB；颜色行显示色块；复制回写的真实剪贴板内容正确；`128*24+0xff` 计算器、技能页（47 个、分组计数）、搜索聚合、设置 6 个页签均正常；浅/深色跟随在约 20 秒内生效（WebView2 没有推送主题事件时的轮询兜底）。
+- **安装包**：`installMode: currentUser`，中文/英文安装界面；静默安装 → 注册了卸载项、程序文件在 `%LOCALAPPDATA%` 下的安装目录；启动后读到 42 条真实剪贴板、150 个入口；静默卸载 → 卸载项清除、程序目录删除、用户数据保留（符合 NSIS 约定）。
+- **便携模式修复**：便携根目录若不可写会自动退回 AppData 并在「数据」页提示；「数据」页新增位置说明、便携/安装冲突警告与「重启应用」；安装目录下误设 `QL_PORTABLE=1` 会因并发冲突启动失败并在 8 秒内退出，数据页会提示。
+- **启动健壮性**：setup 改为在独立线程执行并捕获 panic（release 为 `panic = "abort"`），初始化失败只记日志、应用继续运行。
+- **性能**：图片哈希按 8 字节批量计算（与逐字节 FNV-1a 等价，含单测）；只有剪贴板里真有图片时才解码；扫描缓存写入时间戳，超过 6 小时的缓存在启动时后台重扫一次。
+- **文档**：新增根目录 `README.md`（构建、快捷键、数据位置、已知限制、调试方式）。
+
+验证：`cargo test` **60 项**、`npm test` **36 项**、`npm run build`、NSIS 安装/启动/卸载均已实测。
+
+### 2.13 真机验收补充（2026-12-12 中午）
+
+- **DevTools 接法**：`npm run tauri build -- --debug` 产出的 debug 二进制虽然带调试符号，但 Tauri 用 `build.rs` 在编译期写死了 `devUrl`（默认 `http://localhost:1420`），所以它加载的是 Vite 开发服务器而不是 `dist/`。真机验收用 release 二进制并设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<端口>`；要驱动 debug 构建则先起 `npx vite --port 1420`。
+- **实测通过**：7 类剪贴板内容（文本/颜色/JSON/时间戳/文件/图片/长文本）；`password:` 与 24 位随机串被过滤；颜色色块；复制回写；计算器首行；技能 47 个与分组计数；设置 6 个页签（快捷键/剪贴板/便签/搜索/数据/常规）；浅深色跟随（约 20 秒内）；安装包装/卸。
+- **未能在真机复现的问题**：用 CDP 点击“新建便签”后偶尔出现 `TypeError: Converting circular structure to JSON … HTMLButtonElement` 的横幅，并伴随列表视图。已排除 bridge、IPC 包装、笔记 IPC（`notes_view`/`capture_note`/`delete_note` 均正常）；直接调用 React 的 `onClick` 属性可以正常打开编辑器。怀疑是 CDP 合成点击与失焦保护交互，留给用户用真实鼠标复验。
+- **启动隔离**：setup 改为独立线程 + `catch_unwind`，初始化失败只写日志。
+
+### 2.14 C.4 独立直达热键与错误提示收敛（2026-12-12 下午）
+
+- **直达热键**（`config.rs::DirectHotkeys` + `shell.rs::HotkeyState`）：`launcher.json` 新增 `directHotkeys: { history, notes, skills }`，留空即不注册；默认全关，主快捷键不变。
+  - 注册：`sync_directs` 按槽位比对，新组合注册成功后才注销旧的；与主键、备用键或另一槽位重复时跳过并给出提示；格式错误在保存前拒绝（不发请求给操作系统）。
+  - 触发：`on_hotkey_event` 先认主键/备用键，再认直达键；直达键与托盘同名项走同一个 `open_view`（窗口已开则切到该视图，未开则带视图显示），托盘三处重复分支一并合并进 `open_view`。
+  - 保存：`save_config` 保存后统一 `sync_directs`；注册失败（被别的程序占用）只发 `launcher://hotkey-warning`，不影响其余设置保存。
+  - 设置页「快捷键」新增「直达快捷键（可选，默认关闭）」三行，录制器与输入框都可改，逐行「清空」+ 统一「保存直达快捷键」。
+- **错误提示收敛**（`src/lib/errors.ts`）：原先 27 处 `String(error)` 在非 IPC 错误（如传成 DOM 事件、循环引用对象）时显示 `[object Object]` 或 `TypeError: Converting circular structure to JSON`。改为 `errorText()`：字符串原样、`Error` 取 `message`、DOM 事件显示「操作失败（事件：类型）」、其余落到「操作失败」。
+- **IPC 错误统一成 `Error`**（`api.ts::call`）：Tauri 命令失败时以字符串 reject，控制台每条都刷 “This is not an Error instance” 警告；`call()` 把它包成 `Error`（保留原文），调用方与 `errorText` 都不受影响。
+
+验证：`cargo test` **60 项**、`npm test` **40 项**、`npm run build`、`cargo build` 通过；设置页直达快捷键区块浅/深色无头截图 `.tmp-preview/direct-hotkeys-full-{light,dark}.png`（600×420 下三行不溢出）。真机注册/触发未验收。
 
 ## 3. 待办
 

@@ -28,11 +28,19 @@ export interface ClipboardSettings {
   notesDir?: string;
 }
 
+/** Optional hotkeys that open one view directly; empty means unregistered. */
+export interface DirectHotkeys {
+  history: string;
+  notes: string;
+  skills: string;
+}
+
 export interface LauncherConfig {
   schemaVersion: 1;
   hotkey: string;
   entries: LauncherEntry[];
   clipboard: ClipboardSettings;
+  directHotkeys: DirectHotkeys;
 }
 
 export interface LoadResult {

@@ -39,6 +39,7 @@ import { filterNotes, noteTitle } from "./lib/notes";
 import { mergeRows, rowDomId, type ListRow, type SystemCommand } from "./lib/commands";
 import { calculate, type CalcResult } from "./lib/calculator";
 import { resolveQuicklink } from "./lib/quicklinks";
+import { errorText } from "./lib/errors";
 import { SkillsBoard, filterSkills, type SkillGroupId } from "./components/SkillsBoard";
 import { EntryEditor } from "./components/EntryEditor";
 import { ClipList } from "./components/ClipList";
@@ -178,6 +179,14 @@ export function App() {
   const [actionMenu, setActionMenu] = useState<{ items: ActionItem[]; index: number } | null>(null);
   const [overlay, setOverlay] = useState<OverlayState | null>(null);
   const [busy, setBusy] = useState(false);
+  // Portable layout from the backend ("数据" tab); null until loaded.
+  const [dataInfo, setDataInfo] = useState<{
+    portable: boolean;
+    portableWarning: boolean;
+    configDir: string;
+    portableDir: string;
+  } | null>(null);
+  const [restarting, setRestarting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const { composing, composingRef } = useComposing();
   useSystemTheme();
@@ -302,6 +311,7 @@ export function App() {
       .searchFallback()
       .then((view) => setFallback(view.settings))
       .catch(() => undefined);
+    api.dataInfo().then(setDataInfo).catch(() => undefined);
     api
       .hotkeyStatus()
       .then((status) => {
@@ -438,7 +448,7 @@ export function App() {
         setClipCurrent(item.id === clips[0]?.id);
         void readClips(false, false);
       } catch (error) {
-        setClipFeedback({ kind: "error", text: String(error) });
+        setClipFeedback({ kind: "error", text: errorText(error) });
       }
     },
     [clips, readClips],
@@ -459,7 +469,7 @@ export function App() {
       void api.setClipboardPaused(true);
       await api.pasteClip(item.id);
     } catch (error) {
-      setClipFeedback({ kind: "error", text: String(error) });
+      setClipFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -469,7 +479,7 @@ export function App() {
       setClips(await api.toggleClipPin(item.id));
       setClipFeedback({ kind: "info", text: item.pinned ? "已取消固定" : "已固定到最前面" });
     } catch (error) {
-      setClipFeedback({ kind: "error", text: String(error) });
+      setClipFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -479,7 +489,7 @@ export function App() {
       setClips(await api.deleteClip(item.id));
       setClipFeedback({ kind: "info", text: "已删除这条记录" });
     } catch (error) {
-      setClipFeedback({ kind: "error", text: String(error) });
+      setClipFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -489,7 +499,7 @@ export function App() {
       const note = await api.clipToNote(item.id);
       setClipFeedback({ kind: "info", text: `已存为便签「${noteTitle(note)}」` });
     } catch (error) {
-      setClipFeedback({ kind: "error", text: String(error) });
+      setClipFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -504,7 +514,7 @@ export function App() {
         text: paused ? "已暂停记录剪贴板，5 分钟后自动恢复" : "已恢复记录剪贴板",
       });
     } catch (error) {
-      setClipFeedback({ kind: "error", text: String(error) });
+      setClipFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -536,7 +546,8 @@ export function App() {
     return saved;
   }, []);
 
-  const openNoteEditor = useCallback((note: NoteItem | null) => {
+  /** Returns nothing on purpose: these are used directly as click handlers. */
+  const openNoteEditor = useCallback((note: NoteItem | null): void => {
     setOverlay(null);
     setActionMenu(null);
     setPanel({ type: "note", note });
@@ -549,7 +560,7 @@ export function App() {
       await api.toggleNotePin(note.id);
       setFeedback({ kind: "info", text: note.pinned ? "已取消置顶" : "已置顶" });
     } catch (error) {
-      setFeedback({ kind: "error", text: String(error) });
+      setFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -559,7 +570,7 @@ export function App() {
       await api.deleteNote(note.id);
       setFeedback({ kind: "info", text: `已删除便签「${noteTitle(note)}」` });
     } catch (error) {
-      setFeedback({ kind: "error", text: String(error) });
+      setFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -593,7 +604,7 @@ export function App() {
         setQuery("");
         setFeedback({ kind: "info", text: `已记下便签「${noteTitle(note)}」` });
       } catch (error) {
-        setFeedback({ kind: "error", text: String(error) });
+        setFeedback({ kind: "error", text: errorText(error) });
       }
     },
     [],
@@ -729,7 +740,7 @@ export function App() {
             : c,
         );
       } catch (error) {
-        setFeedback({ kind: "error", text: String(error) });
+        setFeedback({ kind: "error", text: errorText(error) });
       }
     },
     [],
@@ -781,6 +792,16 @@ export function App() {
     [config, persist],
   );
 
+  /** Direct-view hotkeys are optional: a slot taken by another app leaves the
+   * setting saved and reports through the usual hotkey-warning banner. */
+  const changeDirectHotkeys = useCallback(
+    async (directHotkeys: LauncherConfig["directHotkeys"]) => {
+      if (!config) throw new Error("配置尚未加载");
+      await persist({ ...config, directHotkeys });
+    },
+    [config, persist],
+  );
+
   /** Saves clipboard settings. Enabling/disabling recording also goes through
    * the config so launcher.json stays the single source of truth. */
   const changeClipboard = useCallback(
@@ -817,7 +838,7 @@ export function App() {
         text: added > 0 ? `已重新扫描，新增 ${added} 个入口` : "已重新扫描，没有发现新程序",
       });
     } catch (error) {
-      setFeedback({ kind: "error", text: String(error) });
+      setFeedback({ kind: "error", text: errorText(error) });
     } finally {
       setBusy(false);
     }
@@ -913,7 +934,7 @@ export function App() {
       await api.copyClip(id);
       setFeedback({ kind: "info", text: "已复制到剪贴板，可直接 Ctrl+V 粘贴" });
     } catch (error) {
-      setFeedback({ kind: "error", text: String(error) });
+      setFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -927,7 +948,7 @@ export function App() {
     try {
       await api.openSkill(skill.path);
     } catch (error) {
-      setFeedback({ kind: "error", text: String(error) });
+      setFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
 
@@ -1165,7 +1186,7 @@ export function App() {
       try {
         await action.run();
       } catch (error) {
-        setFeedback({ kind: "error", text: String(error) });
+        setFeedback({ kind: "error", text: errorText(error) });
       }
     },
     [],
@@ -1227,11 +1248,11 @@ export function App() {
         case "search":
           void api
             .webSearch(row.query)
-            .catch((error) => setFeedback({ kind: "error", text: String(error) }));
+            .catch((error) => setFeedback({ kind: "error", text: errorText(error) }));
           break;
         case "note":
           void copyNote(row.note.id).catch((error) =>
-            setFeedback({ kind: "error", text: String(error) }),
+            setFeedback({ kind: "error", text: errorText(error) }),
           );
           break;
         case "system": {
@@ -1241,7 +1262,7 @@ export function App() {
             try {
               await api.runSystemCommand(command.id);
             } catch (error) {
-              setFeedback({ kind: "error", text: String(error) });
+              setFeedback({ kind: "error", text: errorText(error) });
             }
           };
           void run();
@@ -1549,17 +1570,18 @@ export function App() {
     }
   };
 
-  const openAdd = (defaults?: { kind: EntryKind; target: string }) =>
+  const openAdd = (defaults?: { kind: EntryKind; target: string }): void => {
     setPanel({ type: "editor", entry: null, defaults });
+  };
 
-  const openSettings = (tab: SettingsTab) => {
+  const openSettings = (tab: SettingsTab): void => {
     setPanel({ type: "settings", tab });
     setFeedback(null);
   };
 
   /** Back arrow in the panel header: returns to the launcher list (Esc still
    * closes the window outright). */
-  const closePanel = () => {
+  const closePanel = (): void => {
     setPanel({ type: "none" });
     requestAnimationFrame(focusInput);
   };
@@ -1608,7 +1630,12 @@ export function App() {
       ) : panel.type === "settings" ? (
         <Settings
           tab={panel.tab}
-          shortcuts={{ hotkey: config.hotkey, onHotkeyChange: changeHotkey }}
+          shortcuts={{
+            hotkey: config.hotkey,
+            onHotkeyChange: changeHotkey,
+            directHotkeys: config.directHotkeys,
+            onDirectHotkeysChange: changeDirectHotkeys,
+          }}
           clipboard={{
             clipboard: config.clipboard,
             clipboardPath,
@@ -1619,6 +1646,23 @@ export function App() {
             privacyPause,
           }}
           search={{ fallback, onFallbackChange: changeFallback }}
+          data={{
+            portable: dataInfo?.portable ?? false,
+            warning: dataInfo?.portableWarning ?? false,
+            configDir: dataInfo?.configDir ?? "",
+            portableDir: dataInfo?.portableDir ?? "",
+            restarting,
+            onRestart: async () => {
+              setRestarting(true);
+              try {
+                await api.restartApp();
+              } finally {
+                // The window closes with the old process; if it did not, let
+                // the button be pressed again.
+                setRestarting(false);
+              }
+            },
+          }}
           notes={{
             path: notesPath,
             broken: notesBroken,
@@ -2039,7 +2083,7 @@ export function App() {
             const note = notes.find((n) => n.id === overlay.id);
             if (note) {
               toggleNoteTodo(note, line).catch((error) =>
-                setFeedback({ kind: "error", text: String(error) }),
+                setFeedback({ kind: "error", text: errorText(error) }),
               );
             }
           }}

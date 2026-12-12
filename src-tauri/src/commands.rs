@@ -33,18 +33,44 @@ pub fn save_config(
     if config.hotkey != previous.hotkey {
         hotkey.apply(&config.hotkey)?;
     }
+    // Malformed optional hotkeys are rejected up front; registration failures
+    // (taken by another app) are reported below instead of failing the save,
+    // since the rest of the settings are unrelated to them.
+    for (slot, spec) in config.direct_hotkeys.slots() {
+        let spec = spec.trim();
+        if !spec.is_empty() {
+            shell::parse_hotkey(spec).map_err(|e| {
+                format!("{}快捷键格式不正确：{spec}（{e}）", shell::direct_label(slot))
+            })?;
+        }
+    }
+    // Store trimmed specs so the UI shows exactly what gets registered.
+    config.direct_hotkeys = config::DirectHotkeys {
+        history: config.direct_hotkeys.history.trim().to_string(),
+        notes: config.direct_hotkeys.notes.trim().to_string(),
+        skills: config.direct_hotkeys.skills.trim().to_string(),
+    };
     config.clipboard.normalize();
     if config.clipboard.notes_dir != previous.clipboard.notes_dir {
         notes::set_markdown_dir(&config.clipboard.notes_dir);
     }
     let saved = store.save(config)?;
     shell::log_line("config saved");
+    let hotkey_warnings = hotkey.sync_directs();
     if saved.clipboard.history && !previous.clipboard.history {
         clipboard::record_now(&app);
     }
     let _ = app.emit_history();
     // Re-read the stored hotkey so the UI shows what is actually registered.
     let _ = app.emit_hotkey(&saved.hotkey);
+    if !hotkey_warnings.is_empty() {
+        use tauri::Emitter;
+        let _ = app.emit_to(
+            shell::MAIN_WINDOW,
+            "launcher://hotkey-warning",
+            hotkey_warnings.join("；"),
+        );
+    }
     Ok(saved)
 }
 
@@ -80,6 +106,16 @@ fn discovery_cache(app: &AppHandle, store: &Store) -> Option<std::path::PathBuf>
         .ok()?;
     let _ = store;
     Some(base.join("discovered.json"))
+}
+
+/// True when the scan cache is missing, from an older scanner or older than
+/// `discover::CACHE_MAX_AGE_MS`.
+pub fn discovery_cache_is_stale(app: &AppHandle) -> bool {
+    let store = app.state::<Store>();
+    match discovery_cache(app, &store) {
+        Some(path) => discover::cache_is_stale(&path, shell::now_ms()),
+        None => true,
+    }
 }
 
 /// Installs the discovered apps that are missing from the config, keeping every
@@ -982,6 +1018,71 @@ pub fn log_event(message: String, fields: HashMap<String, serde_json::Value>) {
         format!(" {fields:?}")
     };
     shell::log_line(&format!("{message}{suffix}"));
+}
+
+/// True when real AppData data from a non-portable run sits next to this
+/// portable instance: that usually means the portable install was unpacked
+/// into a folder that already held the installed app's data.
+pub fn data_folder_looks_foreign(portable_dir: &std::path::Path) -> bool {
+    let data = portable_dir.join("data");
+    data.join("launcher.json").is_file() && portable_dir.join("uninstall.exe").is_file()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataInfo {
+    portable: bool,
+    /// The portable folder also holds an installed copy's data / uninstaller.
+    portable_warning: bool,
+    config_dir: String,
+    portable_dir: String,
+}
+
+/// Where this instance keeps its data: the "数据" settings tab shows it.
+#[tauri::command]
+pub fn data_info(store: State<'_, Store>) -> DataInfo {
+    let config_dir = std::path::Path::new(&store.snapshot_path())
+        .parent()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    let portable_dir = std::env::var_os("QL_PORTABLE")
+        .map(|_| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_default()
+        })
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    if !portable_dir.is_empty() {
+        let path = std::path::PathBuf::from(&portable_dir);
+        if data_folder_looks_foreign(&path) {
+            shell::log_line("WARNING: portable data folder also holds an installed copy");
+        }
+    }
+    DataInfo {
+        // The backend reports camelCase to the frontend.
+        portable: !portable_dir.is_empty(),
+        portable_warning: !portable_dir.is_empty()
+            && data_folder_looks_foreign(std::path::Path::new(&portable_dir)),
+        config_dir,
+        portable_dir,
+    }
+}
+
+#[tauri::command]
+pub fn restart_app(app: AppHandle) -> Result<(), String> {
+    if std::env::var_os("QL_PORTABLE").is_none() {
+        return Err("常规模式请使用安装程序升级".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("找不到程序位置：{e}"))?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.current_dir(exe.parent().unwrap_or(std::path::Path::new(".")));
+    cmd.env("QL_PORTABLE", "1");
+    cmd.spawn().map_err(|e| format!("无法重新启动：{e}"))?;
+    shell::log_line("restarting portable instance");
+    app.exit(0);
+    Ok(())
 }
 
 #[cfg(test)]

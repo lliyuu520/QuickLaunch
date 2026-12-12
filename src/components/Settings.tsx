@@ -2,24 +2,28 @@ import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { BackButton } from "./BackButton";
 import { HotkeyRecorder } from "./HotkeyRecorder";
-import type { ClipboardSettings, LauncherEntry, SearchFallback } from "../lib/types";
+import type { ClipboardSettings, DirectHotkeys, LauncherEntry, SearchFallback } from "../lib/types";
 import { cx } from "../lib/dom";
+import { errorText } from "../lib/errors";
 import { GLYPHS } from "./KindGlyph";
 import { api } from "../lib/api";
 
-export type SettingsTab = "shortcuts" | "clipboard" | "notes" | "search" | "general";
+export type SettingsTab = "shortcuts" | "clipboard" | "notes" | "search" | "data" | "general";
 
 const TABS: [SettingsTab, string][] = [
   ["shortcuts", "快捷键"],
   ["clipboard", "剪贴板"],
   ["notes", "便签"],
   ["search", "搜索"],
+  ["data", "数据"],
   ["general", "常规"],
 ];
 
 interface ShortcutProps {
   hotkey: string;
   onHotkeyChange: (hotkey: string) => Promise<void>;
+  directHotkeys: DirectHotkeys;
+  onDirectHotkeysChange: (hotkeys: DirectHotkeys) => Promise<void>;
 }
 
 interface ClipboardProps {
@@ -32,6 +36,20 @@ interface ClipboardProps {
   onPause: (paused: boolean) => Promise<void>;
   /** Seconds left of that pause (0: not paused). */
   privacyPause: number;
+}
+
+interface DataProps {
+  /** "便携模式" when QL_PORTABLE moved the data next to the exe. */
+  portable: boolean;
+  /** The portable folder also holds an installed copy's data. */
+  warning: boolean;
+  /** Folder holding launcher.json. */
+  configDir: string;
+  /** Root of the portable data folder (only in portable mode). */
+  portableDir: string;
+  /** True once the button started a new instance. */
+  restarting: boolean;
+  onRestart: () => Promise<void>;
 }
 
 interface SearchProps {
@@ -65,6 +83,7 @@ export interface SettingsProps {
   clipboard: ClipboardProps;
   notes: NotesProps;
   search: SearchProps;
+  data: DataProps;
   general: GeneralProps;
   /** Entry points for each tab and the entry manager, e.g. the status bar
    * opening shortcuts directly or the header button opening entries. */
@@ -98,7 +117,100 @@ function Message({ message }: { message: Flash | null }) {
   );
 }
 
-function ShortcutSettings({ hotkey, onHotkeyChange }: ShortcutProps) {
+const DIRECT_SLOTS: [keyof DirectHotkeys, string][] = [
+  ["history", "剪贴板"],
+  ["notes", "便签"],
+  ["skills", "Skills 速查"],
+];
+
+/** Optional hotkeys that open one view straight away; blank means off. */
+function DirectHotkeySettings({
+  directHotkeys,
+  onDirectHotkeysChange,
+}: Pick<ShortcutProps, "directHotkeys" | "onDirectHotkeysChange">) {
+  const [draft, setDraft] = useState(directHotkeys);
+  const [message, setMessage] = useState<Flash | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(directHotkeys);
+  const dirty = DIRECT_SLOTS.some(([slot]) => draft[slot].trim() !== saved[slot]);
+
+  const save = async () => {
+    const next: DirectHotkeys = {
+      history: draft.history.trim(),
+      notes: draft.notes.trim(),
+      skills: draft.skills.trim(),
+    };
+    setBusy(true);
+    setMessage(null);
+    try {
+      await onDirectHotkeysChange(next);
+      setSaved(next);
+      setDraft(next);
+      setMessage({ kind: "ok", text: "直达快捷键已保存" });
+    } catch (e) {
+      // Keep what the user typed so a malformed combination can be fixed.
+      setMessage({ kind: "error", text: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="settings-section">
+      <span className="label">直达快捷键（可选，默认关闭）</span>
+      <Message message={message} />
+      {DIRECT_SLOTS.map(([slot, label]) => (
+        <div className="row" key={slot}>
+          <span className="hint direct-label">{label}</span>
+          <HotkeyRecorder
+            compact
+            value={draft[slot]}
+            onChange={(value) => {
+              setDraft((current) => ({ ...current, [slot]: value }));
+              setMessage(null);
+            }}
+          />
+          <input
+            value={draft[slot]}
+            spellCheck={false}
+            placeholder={`唤起后直接打开${label}`}
+            onChange={(e) => {
+              setDraft((current) => ({ ...current, [slot]: e.target.value }));
+              setMessage(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void save();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="button ghost small"
+            disabled={!draft[slot].trim() || busy}
+            onClick={() => {
+              setDraft((current) => ({ ...current, [slot]: "" }));
+              setMessage(null);
+            }}
+          >
+            清空
+          </button>
+        </div>
+      ))}
+      <div className="row">
+        <button type="button" className="button" disabled={busy || !dirty} onClick={() => void save()}>
+          保存直达快捷键
+        </button>
+      </div>
+      <p className="hint">
+        留空即关闭。与呼出快捷键或其他直达键相同的组合会被跳过并给出提示；被其他程序占用时设置照样保存，但需要换一个组合才会生效。
+      </p>
+    </section>
+  );
+}
+
+function ShortcutSettings({ hotkey, onHotkeyChange, directHotkeys, onDirectHotkeysChange }: ShortcutProps) {
   const [draft, setDraft] = useState(hotkey);
   const [message, setMessage] = useState<Flash | null>(null);
   // The hotkey actually in effect, which differs from the config while a
@@ -164,6 +276,10 @@ function ShortcutSettings({ hotkey, onHotkeyChange }: ShortcutProps) {
         </p>
         <p className="hint">新快捷键被其他程序占用时会提示，并继续使用原来的快捷键。</p>
       </section>
+      <DirectHotkeySettings
+        directHotkeys={directHotkeys}
+        onDirectHotkeysChange={onDirectHotkeysChange}
+      />
       <section className="settings-section">
         <span className="label">剪贴板里的按键</span>
         <p className="hint">
@@ -589,11 +705,60 @@ function SearchSettings({ fallback, onFallbackChange }: SearchProps) {
   );
 }
 
+function DataSettings({ portable, warning, configDir, portableDir, restarting, onRestart }: DataProps) {
+  const { message, show } = useFlash();
+  return (
+    <>
+      <Message message={message} />
+      <section className="settings-section is-first">
+        <label className="checkbox">
+          <input type="checkbox" checked={portable} disabled />
+          <span>便携模式（QL_PORTABLE=1）</span>
+        </label>
+        <p className="hint">
+          {portable
+            ? "便携模式下，配置、剪贴板历史、便签、图标缓存和 WebView 数据都放在 exe 旁边的 data 文件夹，可以整体拷走。"
+            : "常规模式：配置在用户的 AppData 目录里，由安装程序管理。"}
+        </p>
+        {warning && (
+          <p className="notice warn" role="alert">
+            这个文件夹里同时有已安装版本的卸载程序和 data 数据。便携实例会共用它们；
+            想完全隔离，请把程序解压到一个新文件夹再启动。
+          </p>
+        )}
+        <p className="hint path-hint" title={configDir}>
+          配置位置：{configDir}
+        </p>
+        {portable && (
+          <p className="hint path-hint" title={portableDir}>
+            便携数据：{portableDir}
+          </p>
+        )}
+      </section>
+
+      <section className="settings-section">
+        <span className="label">重启</span>
+        <p className="hint">
+          便携模式下，下载的新版本会出现在原来的 exe 旁边；点下面按钮结束当前进程并用旁边的 exe 重新启动。
+          常规模式下请使用安装程序升级。
+        </p>
+        <div className="row">
+          <span className="spacer" />
+          <button type="button" className="button small" disabled={!portable || restarting} onClick={() => void show(onRestart)}>
+            {restarting ? "正在重启…" : "重启应用"}
+          </button>
+        </div>
+      </section>
+    </>
+  );
+}
+
 const TITLES: Record<SettingsTab, string> = {
   shortcuts: "快捷键",
   clipboard: "剪贴板",
   notes: "便签",
   search: "搜索",
+  data: "数据",
   general: "常规",
 };
 
@@ -602,6 +767,7 @@ const HINTS: Record<SettingsTab, string> = {
   clipboard: "记录开关、上限、隐私与清理",
   notes: "便签存储与 Markdown 导出",
   search: "网页搜索兜底与快捷链接",
+  data: "数据位置与便携模式",
   general: "开机启动、入口与重新扫描",
 };
 
@@ -616,6 +782,7 @@ export function Settings({
   clipboard,
   notes,
   search,
+  data,
   general,
   onTab,
   onManage,
@@ -630,6 +797,8 @@ export function Settings({
       <NotesSettings {...notes} />
     ) : tab === "search" ? (
       <SearchSettings {...search} />
+    ) : tab === "data" ? (
+      <DataSettings {...data} />
     ) : (
       <GeneralSettings {...general} />
     );

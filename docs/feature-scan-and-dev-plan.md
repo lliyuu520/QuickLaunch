@@ -177,7 +177,7 @@ flowchart LR
 | C.2 多词高亮/徽标 | 完成 | `highlightParts` + 关键词徽标；2 项单测 |
 | C.2 聚合剪贴板 | 完成 | `mergeRows({ clips })`，≥2 字符时附 50 条文本里的匹配项 |
 | C.3 CF_HDROP | 完成 | `read_files` / `write_files` / `reveal_clip_files`；3 项单测（去重、路径形状、保留期） |
-| C.4 独立热键 | 未做 | 需扩展 `HotkeyState` |
+| C.4 独立热键 | 完成（2026-12-12） | `DirectHotkeys`（history/notes/skills 三槽位，默认关）+ `HotkeyState::sync_directs`；直达键与托盘共用 `open_view`；设置页新增区块；单元/前端测试全绿，真机未验收 |
 | D 组（主题材质、`agy` 直达、桌面浮窗、交付） | 未做 | — |
 
 合计：`cargo test` 58 项、`vitest` 36 项、`npm run build` 通过。实机验收清单：Explorer 复制文件 → 剪贴板出现文件行 → 回车粘贴到另一个文件夹；颜色行 `Ctrl+K`；`s ` 技能；`128*24` 计算器；`gh tauri` 快捷链接。
