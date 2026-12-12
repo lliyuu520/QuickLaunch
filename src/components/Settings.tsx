@@ -7,13 +7,14 @@ import { cx } from "../lib/dom";
 import { GLYPHS } from "./KindGlyph";
 import { api } from "../lib/api";
 
-export type SettingsTab = "shortcuts" | "clipboard" | "notes" | "search" | "general";
+export type SettingsTab = "shortcuts" | "clipboard" | "notes" | "search" | "data" | "general";
 
 const TABS: [SettingsTab, string][] = [
   ["shortcuts", "快捷键"],
   ["clipboard", "剪贴板"],
   ["notes", "便签"],
   ["search", "搜索"],
+  ["data", "数据"],
   ["general", "常规"],
 ];
 
@@ -32,6 +33,20 @@ interface ClipboardProps {
   onPause: (paused: boolean) => Promise<void>;
   /** Seconds left of that pause (0: not paused). */
   privacyPause: number;
+}
+
+interface DataProps {
+  /** "便携模式" when QL_PORTABLE moved the data next to the exe. */
+  portable: boolean;
+  /** The portable folder also holds an installed copy's data. */
+  warning: boolean;
+  /** Folder holding launcher.json. */
+  configDir: string;
+  /** Root of the portable data folder (only in portable mode). */
+  portableDir: string;
+  /** True once the button started a new instance. */
+  restarting: boolean;
+  onRestart: () => Promise<void>;
 }
 
 interface SearchProps {
@@ -65,6 +80,7 @@ export interface SettingsProps {
   clipboard: ClipboardProps;
   notes: NotesProps;
   search: SearchProps;
+  data: DataProps;
   general: GeneralProps;
   /** Entry points for each tab and the entry manager, e.g. the status bar
    * opening shortcuts directly or the header button opening entries. */
@@ -589,11 +605,60 @@ function SearchSettings({ fallback, onFallbackChange }: SearchProps) {
   );
 }
 
+function DataSettings({ portable, warning, configDir, portableDir, restarting, onRestart }: DataProps) {
+  const { message, show } = useFlash();
+  return (
+    <>
+      <Message message={message} />
+      <section className="settings-section is-first">
+        <label className="checkbox">
+          <input type="checkbox" checked={portable} disabled />
+          <span>便携模式（QL_PORTABLE=1）</span>
+        </label>
+        <p className="hint">
+          {portable
+            ? "便携模式下，配置、剪贴板历史、便签、图标缓存和 WebView 数据都放在 exe 旁边的 data 文件夹，可以整体拷走。"
+            : "常规模式：配置在用户的 AppData 目录里，由安装程序管理。"}
+        </p>
+        {warning && (
+          <p className="notice warn" role="alert">
+            这个文件夹里同时有已安装版本的卸载程序和 data 数据。便携实例会共用它们；
+            想完全隔离，请把程序解压到一个新文件夹再启动。
+          </p>
+        )}
+        <p className="hint path-hint" title={configDir}>
+          配置位置：{configDir}
+        </p>
+        {portable && (
+          <p className="hint path-hint" title={portableDir}>
+            便携数据：{portableDir}
+          </p>
+        )}
+      </section>
+
+      <section className="settings-section">
+        <span className="label">重启</span>
+        <p className="hint">
+          便携模式下，下载的新版本会出现在原来的 exe 旁边；点下面按钮结束当前进程并用旁边的 exe 重新启动。
+          常规模式下请使用安装程序升级。
+        </p>
+        <div className="row">
+          <span className="spacer" />
+          <button type="button" className="button small" disabled={!portable || restarting} onClick={() => void show(onRestart)}>
+            {restarting ? "正在重启…" : "重启应用"}
+          </button>
+        </div>
+      </section>
+    </>
+  );
+}
+
 const TITLES: Record<SettingsTab, string> = {
   shortcuts: "快捷键",
   clipboard: "剪贴板",
   notes: "便签",
   search: "搜索",
+  data: "数据",
   general: "常规",
 };
 
@@ -602,6 +667,7 @@ const HINTS: Record<SettingsTab, string> = {
   clipboard: "记录开关、上限、隐私与清理",
   notes: "便签存储与 Markdown 导出",
   search: "网页搜索兜底与快捷链接",
+  data: "数据位置与便携模式",
   general: "开机启动、入口与重新扫描",
 };
 
@@ -616,6 +682,7 @@ export function Settings({
   clipboard,
   notes,
   search,
+  data,
   general,
   onTab,
   onManage,
@@ -630,6 +697,8 @@ export function Settings({
       <NotesSettings {...notes} />
     ) : tab === "search" ? (
       <SearchSettings {...search} />
+    ) : tab === "data" ? (
+      <DataSettings {...data} />
     ) : (
       <GeneralSettings {...general} />
     );

@@ -83,6 +83,13 @@ export const api = {
   // ----- skills -----
   skillsView: (force = false) => invoke<SkillsView>("skills_view", { force }),
   openSkill: (path: string) => invoke<void>("open_skill", { path }),
+  // ----- data / portable -----
+  dataInfo: () =>
+    invoke<{ portable: boolean; portableWarning: boolean; configDir: string; portableDir: string }>(
+      "data_info",
+    ),
+  /** Portable mode: start the exe next to this one and exit. */
+  restartApp: () => invoke<void>("restart_app"),
   // ----- web search fallback -----
   searchFallback: () => invoke<SearchFallbackView>("search_fallback"),
   setSearchFallback: (settings: SearchFallback) =>

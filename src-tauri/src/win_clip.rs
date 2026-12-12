@@ -81,6 +81,12 @@ pub fn read_text() -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+/// Whether a bitmap is on the clipboard, without decoding it: the capture
+/// loop checks this before spending milliseconds on a large image.
+pub fn has_image() -> bool {
+    has_format(CF_DIB as u32) || png_format().is_some_and(has_format)
+}
+
 /// DROPFILES header: 32-bit offset to the file list (5 fields), no extra
 /// coordinates. Explorer writes this before the double-NUL path block.
 const DROPFILES_SIZE: usize = 20;

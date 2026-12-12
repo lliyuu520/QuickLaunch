@@ -36,6 +36,28 @@ pub const MAX_ITEMS: usize = 500;
 struct Cache {
     version: u32,
     items: Vec<DiscoveredItem>,
+    /// When the cache file was written. Missing in older files: then it is
+    /// refilled right away.
+    #[serde(default)]
+    scanned_at: i64,
+}
+
+/// A cache older than this is rescanned in the background on startup, so an
+/// app installed yesterday shows up without clicking "重新扫描".
+pub const CACHE_MAX_AGE_MS: i64 = 6 * 3_600_000;
+
+/// True when the cache file is stale: old format, wrong version or older
+/// than `CACHE_MAX_AGE_MS`.
+pub fn cache_is_stale(path: &Path, now_ms: i64) -> bool {
+    match std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Cache>(&text).ok()) {
+        // No timestamp (older file): stale, so it gets filled once.
+        Some(cache) => {
+            cache.version != CACHE_VERSION
+                || cache.scanned_at == 0
+                || now_ms - cache.scanned_at > CACHE_MAX_AGE_MS
+        }
+        None => true,
+    }
 }
 
 /// Scans every source. Reads the cache when it matches, otherwise rescans and
@@ -72,6 +94,7 @@ fn write_cache(path: &Path, items: &[DiscoveredItem]) {
     let cache = Cache {
         version: CACHE_VERSION,
         items: items.to_vec(),
+        scanned_at: crate::shell::now_ms(),
     };
     if let Ok(json) = serde_json::to_string(&cache) {
         let _ = std::fs::write(path, json);
@@ -559,6 +582,22 @@ mod tests {
         assert_eq!(keywords_for("Visual Studio Code"), vec!["vsc".to_string()]);
         assert!(keywords_for("Notepad").is_empty());
         assert!(keywords_for("A").is_empty());
+    }
+
+    #[test]
+    fn stale_cache_is_detected_by_version_and_age() {
+        let dir = std::env::temp_dir().join(format!("ql-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("scan.json");
+        write_cache(&file, &[item("Notepad", "C:/x/notepad.exe", "A")]);
+        let now = crate::shell::now_ms();
+        assert!(!cache_is_stale(&file, now));
+        assert!(cache_is_stale(&file, now + CACHE_MAX_AGE_MS + 1));
+        // An old cache without the timestamp is stale too.
+        std::fs::write(&file, "{\"version\":3,\"items\":[]}").unwrap();
+        assert!(cache_is_stale(&file, now));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

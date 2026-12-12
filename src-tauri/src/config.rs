@@ -154,6 +154,11 @@ impl Store {
         }
     }
 
+    /// Path of launcher.json, for the "数据" settings tab.
+    pub fn snapshot_path(&self) -> String {
+        self.path.display().to_string()
+    }
+
     pub fn snapshot(&self) -> LauncherConfig {
         self.inner.lock().unwrap().config.clone()
     }

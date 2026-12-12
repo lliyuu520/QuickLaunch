@@ -403,11 +403,24 @@ pub fn image_file_name(id: &str) -> String {
 /// Stable fingerprint for image pixels, so copying the same screenshot twice
 /// moves the existing item up instead of storing it again. `FNV-1a` over the
 /// raw RGBA buffer is enough here: collisions only merge two pictures.
+/// FNV-1a on 8 bytes at a time. It is still the same FNV-1a hash (so old
+/// history entries keep matching), but byte-by-byte on a 4K screenshot costs
+/// milliseconds on every clipboard poll.
 pub fn image_hash(rgba: &[u8]) -> String {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in rgba {
+    let mut chunks = rgba.chunks_exact(8);
+    for chunk in &mut chunks {
+        // Little-endian: the bytes go into the hash in buffer order.
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        for shift in (0..64).step_by(8) {
+            hash ^= (word >> shift) & 0xff;
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    for byte in chunks.remainder() {
         hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash = hash.wrapping_mul(PRIME);
     }
     format!("{hash:016x}")
 }
@@ -866,6 +879,22 @@ impl Handle {
             return Captured::Skipped("来源应用在忽略列表中");
         }
         let text = win_clip::read_text();
+        if !win_clip::has_image() {
+            // Most copies are text; a screenshot is decoded only when one is
+            // actually there.
+            return match text {
+                Some(text) if !text.trim().is_empty() => {
+                    let files = win_clip::read_files().filter(|_| looks_like_path(&text));
+                    Captured::Draft(Draft {
+                        text: Some(text),
+                        image: None,
+                        files,
+                        source,
+                    })
+                }
+                _ => Captured::Empty,
+            };
+        }
         let image = match win_clip::read_image() {
             Ok(image) => image,
             Err(reason) => return Captured::Skipped(reason),
@@ -1204,6 +1233,24 @@ mod tests {
         let mut items = vec![text_item("ancient", "x", 1)];
         assert!(prune_with_age(&mut items, 100, 0, now).is_empty());
         assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn image_hash_matches_plain_fnv1a() {
+        // The fast path must equal the byte-by-byte definition, including
+        // lengths that are not a multiple of 8.
+        let fnv = |bytes: &[u8]| {
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for byte in bytes {
+                hash ^= *byte as u64;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            format!("{hash:016x}")
+        };
+        for len in [0usize, 1, 7, 8, 9, 16, 101] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 % 251) as u8).collect();
+            assert_eq!(image_hash(&bytes), fnv(&bytes), "len {len}");
+        }
     }
 
     #[test]

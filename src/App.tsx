@@ -178,6 +178,14 @@ export function App() {
   const [actionMenu, setActionMenu] = useState<{ items: ActionItem[]; index: number } | null>(null);
   const [overlay, setOverlay] = useState<OverlayState | null>(null);
   const [busy, setBusy] = useState(false);
+  // Portable layout from the backend ("数据" tab); null until loaded.
+  const [dataInfo, setDataInfo] = useState<{
+    portable: boolean;
+    portableWarning: boolean;
+    configDir: string;
+    portableDir: string;
+  } | null>(null);
+  const [restarting, setRestarting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const { composing, composingRef } = useComposing();
   useSystemTheme();
@@ -302,6 +310,7 @@ export function App() {
       .searchFallback()
       .then((view) => setFallback(view.settings))
       .catch(() => undefined);
+    api.dataInfo().then(setDataInfo).catch(() => undefined);
     api
       .hotkeyStatus()
       .then((status) => {
@@ -536,7 +545,8 @@ export function App() {
     return saved;
   }, []);
 
-  const openNoteEditor = useCallback((note: NoteItem | null) => {
+  /** Returns nothing on purpose: these are used directly as click handlers. */
+  const openNoteEditor = useCallback((note: NoteItem | null): void => {
     setOverlay(null);
     setActionMenu(null);
     setPanel({ type: "note", note });
@@ -1549,17 +1559,18 @@ export function App() {
     }
   };
 
-  const openAdd = (defaults?: { kind: EntryKind; target: string }) =>
+  const openAdd = (defaults?: { kind: EntryKind; target: string }): void => {
     setPanel({ type: "editor", entry: null, defaults });
+  };
 
-  const openSettings = (tab: SettingsTab) => {
+  const openSettings = (tab: SettingsTab): void => {
     setPanel({ type: "settings", tab });
     setFeedback(null);
   };
 
   /** Back arrow in the panel header: returns to the launcher list (Esc still
    * closes the window outright). */
-  const closePanel = () => {
+  const closePanel = (): void => {
     setPanel({ type: "none" });
     requestAnimationFrame(focusInput);
   };
@@ -1619,6 +1630,23 @@ export function App() {
             privacyPause,
           }}
           search={{ fallback, onFallbackChange: changeFallback }}
+          data={{
+            portable: dataInfo?.portable ?? false,
+            warning: dataInfo?.portableWarning ?? false,
+            configDir: dataInfo?.configDir ?? "",
+            portableDir: dataInfo?.portableDir ?? "",
+            restarting,
+            onRestart: async () => {
+              setRestarting(true);
+              try {
+                await api.restartApp();
+              } finally {
+                // The window closes with the old process; if it did not, let
+                // the button be pressed again.
+                setRestarting(false);
+              }
+            },
+          }}
           notes={{
             path: notesPath,
             broken: notesBroken,
