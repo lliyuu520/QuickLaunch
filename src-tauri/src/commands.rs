@@ -76,17 +76,26 @@ pub fn discovery_cache_is_stale(app: &AppHandle) -> bool {
     }
 }
 
-/// Installs the discovered apps that are missing from the config, keeping every
-/// existing entry untouched. Returns the number of new entries.
+/// Installs the discovered apps that are missing from the config and prunes
+/// auto-imported Store apps that are gone (uninstalled packages would fail
+/// with 0x80073CF1). Pinned and hand-added entries are never touched.
 pub fn auto_import(app: &AppHandle, store: &Store, force: bool) -> Result<usize, String> {
     let cache = discovery_cache(app);
     let items = discover::discover(cache.as_deref(), force);
-    let mut added = 0;
-    store.update(|config| added = discover::merge_into(config, &items))?;
-    if added > 0 {
-        shell::log_line(&format!("auto-imported {added} entries"));
+    let mut net = 0;
+    let mut pruned = 0;
+    store.update(|config| {
+        let added = discover::merge_into(config, &items);
+        pruned = discover::prune_dead_store_entries(config, &items);
+        net = added;
+    })?;
+    if net > 0 {
+        shell::log_line(&format!("auto-imported {net} entries"));
     }
-    Ok(added)
+    if pruned > 0 {
+        shell::log_line(&format!("pruned {pruned} dead store entries"));
+    }
+    Ok(net)
 }
 
 #[cfg(test)]

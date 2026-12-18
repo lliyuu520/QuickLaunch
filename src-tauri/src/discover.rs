@@ -202,6 +202,27 @@ pub fn merge_into(config: &mut crate::config::LauncherConfig, items: &[Discovere
     added
 }
 
+/// Removes auto-imported Store entries whose app is gone: their AUMID target
+/// (`package!App`) no longer appears in the current scan. Pinned entries and
+/// hand-added ones (non-`sys-` ids) are kept so a scan never deletes curation.
+/// Returns the number of pruned entries.
+pub fn prune_dead_store_entries(
+    config: &mut crate::config::LauncherConfig,
+    items: &[DiscoveredItem],
+) -> usize {
+    let live: std::collections::HashSet<&str> = items
+        .iter()
+        .map(|item| item.target.as_str())
+        .collect();
+    let before = config.entries.len();
+    config.entries.retain(|entry| {
+        let is_store_target = entry.target.contains('!') && !entry.target.contains('\\');
+        let auto = entry.id.starts_with("sys-");
+        !(is_store_target && auto && !entry.pinned && !live.contains(entry.target.as_str()))
+    });
+    before - config.entries.len()
+}
+
 fn same_target(a: &LauncherEntry, b: &LauncherEntry) -> bool {
     normalize_path(&a.target) == normalize_path(&b.target)
 }
@@ -697,6 +718,39 @@ mod tests {
         assert_eq!(config.entries.len(), 2);
         // The existing entry keeps its original name.
         assert_eq!(config.entries[0].name, "Chrome");
+    }
+
+    #[test]
+    fn prune_removes_uninstalled_store_apps_but_keeps_curation() {
+        let mut config = LauncherConfig::default();
+        // A live store app, an uninstalled one (the ChatGPT case), the same
+        // uninstalled one pinned, and a hand-added one with a stale target.
+        let items = vec![
+            item("ZCode", "B134H9Z.code_abc123!App", "Store 应用"),
+            item("ChatGPT", "OpenAI.Codex_2p2nqsd0c76g0!App", "Store 应用"),
+        ];
+        assert_eq!(merge_into(&mut config, &items), 2);
+        let mut pinned = config.entries[1].clone();
+        pinned.id = new_id("pinned-chatgpt");
+        pinned.pinned = true;
+        config.entries.push(pinned.clone());
+        let mut manual = config.entries[1].clone();
+        manual.id = "user-manual-1".into();
+        config.entries.push(manual);
+        let before = config.entries.len();
+
+        // The next scan no longer sees ChatGPT: only ZCode is live now.
+        let rescan = vec![item("ZCode", "B134H9Z.code_abc123!App", "Store 应用")];
+        assert_eq!(prune_dead_store_entries(&mut config, &rescan), 1);
+        assert_eq!(config.entries.len(), before - 1);
+        let names: Vec<&str> = config.entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"ChatGPT"), "pinned survives");
+        assert!(names.contains(&"ZCode"), "live store app survives");
+        assert_eq!(
+            config.entries.iter().filter(|e| e.name == "ChatGPT").count(),
+            2,
+            "pinned and manual copies survive; only the auto one is gone"
+        );
     }
 
     #[test]
