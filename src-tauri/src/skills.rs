@@ -308,9 +308,10 @@ impl SkillCache {
         drop(inner);
         // Slash commands the user can actually type. A command claims the
         // skill sharing its name, or one that lists the command as an alias
-        // (`grill-me` -> `grilling`): that skill is invocable. Leftover
-        // commands become standalone cards; skills no command claims are
-        // passive - the agent hears a command word, there is no `/name`.
+        // (`grill-me` -> `grilling`): that skill's card copies `/command`.
+        // Skills without a command copy their Chinese command word (first
+        // alias) instead - both are hand-invoked. Folding is decided by the
+        // catalogue/user `passive` mark alone (agent-triggered or merged)
         for item in &mut items {
             let entry = crate::skill_layout::entry_for(layout, &item.name, &item.description);
             item.category = entry.category.unwrap_or_else(|| crate::skill_layout::OTHER.to_string());
@@ -325,9 +326,7 @@ impl SkillCache {
                 .find(|command| **command == item.name || item.aliases.iter().any(|alias| alias == *command))
                 .cloned()
                 .unwrap_or_default();
-            // No `/command` claims this skill: it is passive-only (the agent
-            // hears a command word), so it folds out of active browsing.
-            item.passive = entry.passive.unwrap_or(false) || item.slash.is_empty();
+            item.passive = entry.passive.unwrap_or(false);
             item.order = entry.order.unwrap_or(999);
         }
         let claimed: std::collections::BTreeSet<&str> = items
@@ -510,7 +509,7 @@ mod tests {
         assert!(!grilling.passive, "invocable skill stays visible");
         let tdd = items.iter().find(|s| s.name == "tdd").unwrap();
         assert_eq!(tdd.slash, "", "no command claims tdd");
-        assert!(tdd.passive, "skill without a command folds away");
+        assert!(!tdd.passive, "command-word skills stay active; folding follows the catalogue mark only");
         // The leftover command becomes its own card.
         let to_spec = items.iter().find(|s| s.name == "to-spec").unwrap();
         assert_eq!(to_spec.slash, "to-spec");

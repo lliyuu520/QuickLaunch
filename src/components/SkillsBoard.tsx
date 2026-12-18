@@ -195,9 +195,11 @@ export function SkillsBoard({
                     onClick={() => onCopy(skill)}
                     onDoubleClick={() => onPaste(skill)}
                     title={
-                      skill.slash
-                        ? `单击复制 /${skill.slash}，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`
-                        : `被动技能：单击复制口令${skill.detail ? `\n${skill.detail}` : ""}`
+                      skill.passive
+                        ? `被动技能：单击复制口令${skill.detail ? `\n${skill.detail}` : ""}`
+                        : skill.slash
+                          ? `单击复制 /${skill.slash}，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`
+                          : `口令唤起：单击复制口令，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`
                     }
                   >
                     {showHotkeys && index < 9 && (
