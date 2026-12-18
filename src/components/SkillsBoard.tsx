@@ -1,108 +1,126 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { SkillItem, SkillsView } from "../lib/types";
 import { cx } from "../lib/dom";
 import { Highlight } from "./Highlight";
 
-/** Groups the sheet by first letter, in a fixed order; "其他" catches the
- * rest (Chinese names, digits). */
-const GROUPS: { id: string; label: string; test: (letter: string) => boolean }[] = [
-  { id: "a", label: "A–F", test: (letter) => letter >= "A" && letter <= "F" },
-  { id: "g", label: "G–M", test: (letter) => letter >= "G" && letter <= "M" },
-  { id: "n", label: "N–T", test: (letter) => letter >= "N" && letter <= "T" },
-  { id: "u", label: "U–Z", test: (letter) => letter >= "U" && letter <= "Z" },
-  { id: "zh", label: "其他", test: (letter) => !/^[A-Z]$/.test(letter) },
-];
-
-export type SkillGroupId = "all" | "a" | "g" | "n" | "u" | "zh";
+import { DEFAULT_SKILL_GROUP, hiddenPassiveCount, skillColumns } from "../lib/skills";
 
 interface Props {
   view: SkillsView | null;
   loading: boolean;
   query: string;
-  group: SkillGroupId;
+  group: string | null;
+  items: SkillItem[];
   activeIndex: number;
-  onGroup: (group: SkillGroupId) => void;
+  showPassive: boolean;
+  onTogglePassive: () => void;
+  onGroup: (group: string | null) => void;
   onHover: (index: number) => void;
   /** Enter: copy `/name` (or paste when Ctrl+Enter). */
   onCopy: (skill: SkillItem) => void;
   onPaste: (skill: SkillItem) => void;
-  onOpenFile: (skill: SkillItem) => void;
   onRefresh: () => void;
+  /** Opens the hand-editable `skills-layout.json`. */
+  onEditLayout: () => void;
 }
 
-/** The backend sends the first letter of each name ("#" for Chinese etc.). */
-function groupOf(skill: SkillItem): string {
-  return GROUPS.find((group) => group.test(skill.letter))?.id ?? "zh";
+const SHORT_TAB_LABELS: Record<string, string> = {
+  top: "常用",
+  dev: "研发",
+  ops: "专项",
+  growth: "求职",
+  other: "其他",
+};
+
+function tabLabel(id: string, title: string): string {
+  if (SHORT_TAB_LABELS[id]) return SHORT_TAB_LABELS[id];
+  return title.replace(/^\d+\s*·\s*/, "").split(/[·与/]/)[0].trim() || title;
 }
 
-/** Filtered by the typed text and the side group, in the sheet's order. */
-export function filterSkills(view: SkillsView | null, group: SkillGroupId, query: string): SkillItem[] {
-  const needle = query.trim().toLocaleLowerCase();
-  const words = needle.split(/\s+/).filter(Boolean);
-  return (view?.skills ?? []).filter((skill) => {
-    if (group !== "all" && groupOf(skill) !== group) return false;
-    if (!words.length) return true;
-    const haystack = `${skill.name} ${skill.description} ${skill.plugin ?? ""}`.toLocaleLowerCase();
-    return words.every((word) => haystack.includes(word));
-  });
-}
-
-/** "Skills 速查": the installed agent skills, one compact row each. */
+/** "Skills 速查": the installed agent skills as one compact card per column. */
 export function SkillsBoard({
   view,
   loading,
   query,
   group,
+  items,
   activeIndex,
+  showPassive,
+  onTogglePassive,
   onGroup,
   onHover,
   onCopy,
   onPaste,
-  onOpenFile,
   onRefresh,
+  onEditLayout,
 }: Props) {
-  const listRef = useRef<HTMLUListElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
-  const skills = useMemo(() => filterSkills(view, group, query), [view, group, query]);
+  const searching = query.trim().length > 0;
+  const passiveCount = useMemo(() => hiddenPassiveCount(view, group, query), [view, group, query]);
+  const shown = useMemo(
+    () => skillColumns(items, view?.categories ?? [], !searching && showPassive),
+    [items, view, searching, showPassive],
+  );
+  const total = view?.skills.length ?? 0;
+
+  const { activeCounts, allCounts, activeTotal } = useMemo(() => {
+    const active = new Map<string, number>();
+    const all = new Map<string, number>();
+    let activeSum = 0;
+    for (const skill of view?.skills ?? []) {
+      all.set(skill.category, (all.get(skill.category) ?? 0) + 1);
+      if (!skill.passive) {
+        active.set(skill.category, (active.get(skill.category) ?? 0) + 1);
+        activeSum += 1;
+      }
+    }
+    return { activeCounts: active, allCounts: all, activeTotal: activeSum };
+  }, [view]);
 
   useEffect(() => {
-    const node = listRef.current?.children[activeIndex] as HTMLElement | undefined;
+    const node = boardRef.current?.querySelector(`[data-skill-index="${activeIndex}"]`);
     node?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, skills.length]);
-
-  const counts = useMemo(() => {
-    const map: Record<string, number> = { all: view?.skills.length ?? 0 };
-    for (const id of ["a", "g", "n", "u", "zh"]) {
-      map[id] = (view?.skills ?? []).filter((skill) => groupOf(skill) === id).length;
-    }
-    return map;
-  }, [view]);
+  }, [activeIndex, shown]);
 
   if (loading && !view) {
     return <div className="empty">正在读取技能…</div>;
   }
 
+  const categories = (view?.categories ?? []).filter((category) => (allCounts.get(category.id) ?? 0) > 0);
+  const showHotkeys = !searching && group === DEFAULT_SKILL_GROUP;
+
   return (
     <div className="skills-sheet">
-      <nav className="skills-groups" aria-label="技能分组">
-        {[{ id: "all", label: "全部" }, ...GROUPS.map((g) => ({ id: g.id, label: g.label }))].map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={cx("skill-group", group === item.id && "is-on")}
-            aria-pressed={group === item.id}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onGroup(item.id as SkillGroupId)}
-          >
-            {item.label}
-            <span className="skill-group-count">{counts[item.id] ?? 0}</span>
-          </button>
-        ))}
+      <nav className="skills-groups" aria-label="技能分类">
+        {[
+          ...categories.map((category) => ({
+            id: category.id as string | null,
+            label: tabLabel(category.id, category.title),
+            count: (showPassive ? allCounts : activeCounts).get(category.id) ?? 0,
+          })),
+          { id: null, label: "全部", count: showPassive ? total : activeTotal },
+        ].map((item) => {
+          const isSelected = !searching && group === item.id;
+          return (
+            <button
+              key={item.id === null ? "all" : `category:${item.id}`}
+              type="button"
+              className={cx("skill-group", isSelected && "is-on")}
+              aria-pressed={isSelected}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onGroup(item.id)}
+            >
+              {item.label}
+              <span className="skill-group-count">{item.count}</span>
+            </button>
+          );
+        })}
         <span className="spacer" />
         <button
           type="button"
-          className="skill-group"
-          title="重新读取 SKILL.md"
+          className="skill-group skill-tool"
+          title="重新读取 SKILL.md 与 skills-layout.json"
           onMouseDown={(event) => event.preventDefault()}
           onClick={onRefresh}
         >
@@ -110,7 +128,16 @@ export function SkillsBoard({
         </button>
         <button
           type="button"
-          className={cx("skill-group", expanded && "is-on")}
+          className="skill-group skill-tool"
+          title="打开 skills-layout.json（首次会创建模板），改完点刷新"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onEditLayout}
+        >
+          布局
+        </button>
+        <button
+          type="button"
+          className={cx("skill-group skill-tool", expanded && "is-on")}
           aria-pressed={expanded}
           title="显示完整描述"
           onMouseDown={(event) => event.preventDefault()}
@@ -120,86 +147,92 @@ export function SkillsBoard({
         </button>
       </nav>
 
-      {skills.length === 0 ? (
+      {shown.length === 0 ? (
         <div className="empty">
-          <p className="empty-title">
-            {query.trim() ? `没有匹配「${query.trim()}」的技能` : "没有找到已安装的技能"}
-          </p>
+          <p className="empty-title">{searching ? `没有匹配「${query.trim()}」的技能` : "当前分组暂无主动技能"}</p>
           <p className="empty-hint">
-            会读取 ~/.agents/skills、~/.zcode/skills 以及 ZCode 插件的 skills 目录里的 SKILL.md。
-            新装了技能后点“刷新”。
+            {searching
+              ? "支持技能名、中文口令（如 盘一下 / 审一下 / 防呆）和拼音首字母搜索。"
+              : passiveCount > 0
+                ? `该分组有 ${passiveCount} 个被动/已合并技能已折叠，搜索框打字可直接命中。`
+                : "会读取 ~/.agents/skills、~/.dsh/skills、~/.zcode/skills 以及插件的 skills 目录里的 SKILL.md。"}
           </p>
-          {view && view.roots.length > 0 && (
-            <p className="hint path-hint">已扫描：{view.roots.map((root) => root.path).join("；")}</p>
+          {!searching && passiveCount > 0 && (
+            <button type="button" className="button ghost small" onClick={onTogglePassive}>
+              展开 {passiveCount} 个被动技能
+            </button>
+          )}
+          {view?.layoutPath && !searching && passiveCount === 0 && (
+            <p className="hint path-hint">分类文件：{view.layoutPath}</p>
           )}
         </div>
       ) : (
-        <ul className={cx("skills-list", expanded && "is-detailed")} ref={listRef} role="listbox" aria-label="技能">
-          {skills.map((skill, index) => (
-            <li
-              key={`${skill.name}@${skill.plugin ?? ""}`}
-              id={`skill-${index}`}
-              role="option"
-              aria-selected={index === activeIndex}
-              className={cx("skill", index === activeIndex && "is-active")}
-              onMouseMove={() => {
-                if (index !== activeIndex) onHover(index);
-              }}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => onCopy(skill)}
-              onDoubleClick={() => onPaste(skill)}
+        <div className={cx("skills-board", expanded && "is-detailed")} ref={boardRef} id="skills-board" role="listbox" aria-label="技能">
+          {shown.map(({ category, skills }) => (
+            <section
+              key={category.id}
+              className="skill-column"
+              data-skill-category={category.id}
+              style={{ "--skill-custom-accent": category.color || undefined, "--skill-custom-tint": category.background || undefined } as CSSProperties}
             >
-              <span className="skill-name">
-                <span className="skill-slash">/</span>
-                <Highlight text={skill.name} query={query} />
-              </span>
-              {skill.plugin && <span className="kind">{skill.plugin}</span>}
-              <span className="skill-desc">
-                <Highlight text={skill.description || "（没有描述）"} query={query} />
-              </span>
-              {index === activeIndex && (
-                <span className="clip-actions is-visible">
-                  <button
-                    type="button"
-                    className="button ghost small"
-                    tabIndex={-1}
-                    title="复制 /name（Enter）"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onCopy(skill);
+              <header className="skill-column-head">
+                <span className="skill-column-title">{category.title}</span>
+                <span className="skill-column-count">{skills.length}</span>
+              </header>
+              <ul className="skill-column-list">
+                {skills.map(({ skill, index }) => (
+                  <li
+                    key={`${skill.path}:${index}`}
+                    id={`skill-card-${index}`}
+                    data-skill-index={index}
+                    role="option"
+                    aria-selected={index === activeIndex}
+                    className={cx("skill-card", index === activeIndex && "is-active", skill.passive && "is-passive")}
+                    onMouseMove={() => {
+                      if (index !== activeIndex) onHover(index);
                     }}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => onCopy(skill)}
+                    onDoubleClick={() => onPaste(skill)}
+                    title={`单击复制 /${skill.name}，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`}
                   >
-                    复制
-                  </button>
-                  <button
-                    type="button"
-                    className="button ghost small"
-                    tabIndex={-1}
-                    title="把 /name 直接粘到原窗口（Ctrl+Enter）"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onPaste(skill);
-                    }}
-                  >
-                    粘贴
-                  </button>
-                  <button
-                    type="button"
-                    className="button ghost small"
-                    tabIndex={-1}
-                    title="打开 SKILL.md"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onOpenFile(skill);
-                    }}
-                  >
-                    打开
-                  </button>
-                </span>
-              )}
-            </li>
+                    {showHotkeys && index < 9 && (
+                      <span className="skill-hotkey" aria-hidden="true">
+                        {index + 1}
+                      </span>
+                    )}
+                    <span className="skill-card-text">
+                      <span className="skill-name">
+                        <Highlight text={skill.name} query={query} />
+                      </span>
+                      <span className="skill-desc">
+                        <Highlight text={expanded ? skill.detail || skill.description : skill.short} query={query} />
+                      </span>
+                    </span>
+                    {skill.tag && <span className="skill-tag">{skill.tag}</span>}
+                  </li>
+                ))}
+              </ul>
+            </section>
           ))}
-        </ul>
+          {!searching && passiveCount > 0 && (
+            <div className="skill-passive-bar">
+              <span>
+                {showPassive
+                  ? `已展开 ${passiveCount} 个被动自动触发 / 已合并技能`
+                  : `已隐藏 ${passiveCount} 个被动自动触发 / 已合并技能（搜字可直接命中）`}
+              </span>
+              <button
+                type="button"
+                className="skill-group"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onTogglePassive}
+              >
+                {showPassive ? "收起" : "展开"}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

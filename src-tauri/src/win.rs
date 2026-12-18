@@ -63,6 +63,20 @@ pub fn acquire_single_instance(name: &str) -> Option<SingleInstanceGuard> {
     }
 }
 
+/// Wait only on a restart; an ordinary second launch still quits immediately.
+pub fn acquire_instance_for_start(name: &str, replacement: bool) -> Option<SingleInstanceGuard> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        if let Some(guard) = acquire_single_instance(name) {
+            return Some(guard);
+        }
+        if !replacement || std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Autostart (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
 // ---------------------------------------------------------------------------
@@ -295,6 +309,20 @@ pub fn local_date_time(epoch_ms: i64) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_waits_for_the_previous_instance_without_allowing_other_starts() {
+        use std::time::Duration;
+
+        let name = format!("QuickLaunch.RestartTest.{}", std::process::id());
+        let previous = acquire_instance_for_start(&name, false).unwrap();
+        assert!(acquire_instance_for_start(&name, false).is_none());
+        let replacement = std::thread::spawn(move || acquire_instance_for_start(&name, true));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!replacement.is_finished());
+        drop(previous);
+        assert!(replacement.join().unwrap().is_some());
+    }
 
     #[test]
     fn local_time_is_plausible() {
@@ -706,6 +734,23 @@ pub fn is_own_foreground(_window: &tauri::WebviewWindow) -> bool {
     own_foreground()
 }
 
+/// Window class of the current foreground window ("" when there is none), so
+/// callers can tell a click on the desktop from a switch to another app.
+pub fn foreground_class() -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+
+    let window = foreground_window();
+    if window.is_null() {
+        return String::new();
+    }
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buffer[..len as usize])
+}
+
 /// True while a mouse button is held down anywhere on the system.
 pub fn mouse_button_down() -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -748,6 +793,23 @@ pub fn force_foreground(window: &tauri::WebviewWindow) {
         } else {
             let _ = SetForegroundWindow(hwnd);
         }
+    }
+}
+
+/// Hides the window at the Win32 level.
+///
+/// Tauri 2's `WebviewWindow::hide()` returns `Ok(())` without hiding anything
+/// for a window built with `decorations(false)` + `always_on_top(true)` +
+/// `skip_taskbar(true)`: the OS frame stays visible, so Escape looks dead.
+/// `ShowWindow(SW_HIDE)` on the real HWND does work.
+pub fn hide_native(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    let Ok(handle) = window.hwnd() else {
+        return;
+    };
+    unsafe {
+        let _ = ShowWindow(handle.0 as _, SW_HIDE);
     }
 }
 

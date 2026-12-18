@@ -11,6 +11,7 @@ interface Props {
   configError: string | null;
   onAdd: () => void;
   onEdit: (entry: LauncherEntry) => void;
+  onTogglePin: (entry: LauncherEntry) => Promise<void>;
   onDelete: (entry: LauncherEntry) => Promise<void>;
   onClose: () => void;
 }
@@ -23,6 +24,7 @@ export function ManageEntries({
   configError,
   onAdd,
   onEdit,
+  onTogglePin,
   onDelete,
   onClose,
 }: Props) {
@@ -40,7 +42,13 @@ export function ManageEntries({
   };
 
   return (
-    <div className="settings" onKeyDown={(e) => e.stopPropagation()}>
+    <div
+      className="settings"
+      onKeyDown={(e) => {
+        // Escape must still reach the app-level handler (hide the window).
+        if (e.key !== "Escape") e.stopPropagation();
+      }}
+    >
       <header className="editor-head">
         <div className="head-title">
           <BackButton onBack={onClose} />
@@ -99,6 +107,13 @@ export function ManageEntries({
                     </span>
                   ) : (
                     <span className="manage-actions">
+                      <button
+                        type="button"
+                        className="button ghost small"
+                        onClick={() => onTogglePin(entry)}
+                      >
+                        {entry.pinned ? "取消置顶" : "置顶"}
+                      </button>
                       <button type="button" className="button ghost small" onClick={() => onEdit(entry)}>
                         编辑
                       </button>

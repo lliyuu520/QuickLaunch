@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ClipItem, NoteItem, ShowMode } from "./types";
+import type { ClipboardSnapshot, LauncherConfig, NoteItem, ShowMode } from "./types";
 
 /** Milliseconds between the window being shown and this UI becoming interactive. */
 export function bootTiming() {
@@ -12,13 +12,12 @@ export function bootTiming() {
 }
 
 /** Fires each time the window is shown, with what it should open. */
-export function onShown(handler: (mode: ShowMode) => void): Promise<() => void> {
-  return listen<ShowMode>("launcher://shown", (event) => handler(event.payload ?? "search"));
+export function onShown(handler: (shown: { mode: ShowMode; generation: number }) => void): Promise<() => void> {
+  return listen<{ mode: ShowMode; generation: number }>("launcher://shown", (event) => handler(event.payload));
 }
 
-/** Fires whenever the clipboard history changed, with the new list. */
-export function onClipboardChanged(handler: (items: ClipItem[]) => void): Promise<() => void> {
-  return listen<ClipItem[]>("launcher://clipboard", (event) => handler(event.payload ?? []));
+export function onClipboardChanged(handler: (snapshot: ClipboardSnapshot) => void): Promise<() => void> {
+  return listen<ClipboardSnapshot>("launcher://clipboard-snapshot", (event) => handler(event.payload));
 }
 
 /** Fires whenever a note was created, edited or deleted, with the new list. */
@@ -45,8 +44,8 @@ export function onHidden(handler: () => void): Promise<() => void> {
   return listen("launcher://hidden", () => handler());
 }
 
-export function onHotkeyChanged(handler: (hotkey: string) => void): Promise<() => void> {
-  return listen<string>("launcher://hotkey", (event) => handler(event.payload));
+export function onConfigChanged(handler: (config: LauncherConfig) => void): Promise<() => void> {
+  return listen<LauncherConfig>("launcher://config-changed", (event) => handler(event.payload));
 }
 
 export function onEntriesImported(handler: (count: number) => void): Promise<() => void> {

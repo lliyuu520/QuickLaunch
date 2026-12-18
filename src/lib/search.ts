@@ -40,8 +40,52 @@ function targetHost(entry: LauncherEntry): string {
   return (rest.split(/[/?#]/)[0] ?? "").toLocaleLowerCase();
 }
 
-function matchTier(entry: LauncherEntry, query: string): { tier: number; keywordIndex: number } | null {
-  const name = entry.name.toLocaleLowerCase();
+interface SearchFields {
+  rawName: string;
+  kind: LauncherEntry["kind"];
+  target: string;
+  rawKeywords: string[];
+  name: string;
+  stem: string;
+  withoutExt: string;
+  host: string;
+  keywords: string[];
+}
+
+const fieldsByEntry = new WeakMap<LauncherEntry, SearchFields>();
+
+function prepareEntry(entry: LauncherEntry): SearchFields {
+  const cached = fieldsByEntry.get(entry);
+  // Entries and their keyword arrays can both be edited in place.
+  if (
+    cached &&
+    cached.rawName === entry.name &&
+    cached.kind === entry.kind &&
+    cached.target === entry.target &&
+    cached.rawKeywords.length === entry.keywords.length &&
+    cached.rawKeywords.every((keyword, i) => keyword === entry.keywords[i])
+  ) {
+    return cached;
+  }
+
+  const stem = targetStem(entry);
+  const fields = {
+    rawName: entry.name,
+    kind: entry.kind,
+    target: entry.target,
+    rawKeywords: entry.keywords.slice(),
+    name: entry.name.toLocaleLowerCase(),
+    stem,
+    withoutExt: stem.replace(/\.[a-z0-9]+$/, ""),
+    host: targetHost(entry),
+    keywords: entry.keywords.map((keyword) => keyword.toLocaleLowerCase()),
+  };
+  fieldsByEntry.set(entry, fields);
+  return fields;
+}
+
+function matchTier(fields: SearchFields, query: string, words: string[]): { tier: number; keywordIndex: number } | null {
+  const { name, stem, withoutExt, host, keywords } = fields;
   let best: { tier: number; keywordIndex: number } | null = null;
 
   const consider = (tier: number, keywordIndex = 0) => {
@@ -53,29 +97,24 @@ function matchTier(entry: LauncherEntry, query: string): { tier: number; keyword
   else if (name.includes(query)) consider(TIER.nameContains);
 
   // Multi-word AND: every word somewhere in the name, any order.
-  const words = query.split(/\s+/).filter(Boolean);
   if (words.length > 1 && words.every((word) => name.includes(word))) {
     consider(TIER.nameAllWords);
   }
 
   // The executable / file name and the URL host are what users remember.
-  const stem = targetStem(entry);
   if (stem) {
     // Typing the extension is allowed ("code.exe"); it is otherwise ignored
     // so "code" finds Code.exe.
-    const withoutExt = stem.replace(/\.[a-z0-9]+$/, "");
     if (withoutExt === query || stem === query) consider(TIER.pathExact);
     else if (withoutExt.includes(query) || stem.includes(query)) consider(TIER.pathContains);
   }
-  const host = targetHost(entry);
   if (host) {
     if (host === query || host.startsWith(`www.${query}`)) consider(TIER.pathExact);
     else if (host.includes(query)) consider(TIER.pathContains);
   }
 
   // The same text may also be a keyword ("vsc" as a prefix of "vscode").
-  entry.keywords.forEach((raw, index) => {
-    const keyword = raw.toLocaleLowerCase();
+  keywords.forEach((keyword, index) => {
     if (!keyword) return;
     if (keyword === query) consider(TIER.keywordExact, index);
     else if (keyword.startsWith(query)) consider(TIER.keywordPrefix, index);
@@ -94,14 +133,6 @@ function isSubsequence(needle: string, haystack: string): boolean {
   return false;
 }
 
-/** "pshell" finds "PowerShell": typed letters in order, not necessarily
- * adjacent. Short and Latin-only, so it never fires on Chinese names. */
-function fuzzyMatch(word: string, name: string): boolean {
-  if (word.length < 3 || word.length > 12) return false;
-  const compact = name.replace(/[\s\-_.]/g, "");
-  return isSubsequence(word, compact);
-}
-
 function usageKey(entry: LauncherEntry) {
   return [entry.pinned ? 1 : 0, entry.useCount, entry.lastUsedAt ?? 0] as const;
 }
@@ -118,39 +149,43 @@ export function compareUsage(a: LauncherEntry, b: LauncherEntry): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/** Score matches in input order for callers that sort multiple sources together. */
+export function matchEntries(entries: LauncherEntry[], rawQuery: string): Ranked[] {
+  const query = rawQuery.trim().toLocaleLowerCase();
+  if (!query) {
+    return entries.map((item) => ({ item, score: 0, keywordIndex: 0 }));
+  }
+
+  const words = query.split(/\s+/);
+  // Subsequence matching already skips separators for alphanumeric queries.
+  const allowFuzzy = /^[a-z0-9]{3,12}$/.test(query);
+  const ranked: Ranked[] = [];
+  for (const entry of entries) {
+    const fields = prepareEntry(entry);
+    const match = matchTier(fields, query, words);
+    if (match) ranked.push({ item: entry, score: match.tier, keywordIndex: match.keywordIndex });
+    else if (matchesPinyin(entry, query)) {
+      ranked.push({ item: entry, score: TIER.pinyinPrefix, keywordIndex: 0 });
+    } else if (allowFuzzy && isSubsequence(query, fields.name)) {
+      ranked.push({ item: entry, score: TIER.fuzzy, keywordIndex: 0 });
+    }
+  }
+
+  return ranked;
+}
+
 /**
  * Filters and ranks entries. Non-empty queries are case-insensitive; equal
  * match quality falls back to pinned, use count and recency, and every
  * remaining tie is broken deterministically so the order never flickers.
  */
 export function search(entries: LauncherEntry[], rawQuery: string): Ranked[] {
-  const query = rawQuery.trim().toLocaleLowerCase();
-  if (!query) {
-    return [...entries].sort(compareUsage).map((entry) => ({
-      item: entry,
-      score: 0,
-      keywordIndex: 0,
-    }));
-  }
-
-  const ranked: Ranked[] = [];
-  for (const entry of entries) {
-    const match = matchTier(entry, query);
-    if (match) ranked.push({ item: entry, score: match.tier, keywordIndex: match.keywordIndex });
-    else if (matchesPinyin(entry, query)) {
-      ranked.push({ item: entry, score: TIER.pinyinPrefix, keywordIndex: 0 });
-    } else if (/^[a-z0-9]+$/.test(query) && fuzzyMatch(query, entry.name.toLocaleLowerCase())) {
-      ranked.push({ item: entry, score: TIER.fuzzy, keywordIndex: 0 });
-    }
-  }
-
-  ranked.sort((a, b) => {
+  return matchEntries(entries, rawQuery).sort((a, b) => {
     if (a.score !== b.score) return b.score - a.score;
     const usage = compareUsage(a.item, b.item);
     if (usage !== 0) return usage;
     return a.keywordIndex - b.keywordIndex;
   });
-  return ranked;
 }
 
 if (import.meta.vitest) {
@@ -166,7 +201,50 @@ if (import.meta.vitest) {
     ...over,
   });
 
+  it("matchEntries scores hits in input order and leaves sorting to the caller", () => {
+    const alias = base({ id: "alias", keywords: ["other", "CODE"] });
+    const exact = base({ id: "exact", name: "Code", pinned: true });
+    const entries = [alias, base({ id: "miss" }), exact];
+
+    expect(matchEntries(entries, " Code ")).toEqual([
+      { item: alias, score: 3, keywordIndex: 1 },
+      { item: exact, score: 4, keywordIndex: 0 },
+    ]);
+    expect(search(entries, " Code ").map((r) => r.item.id)).toEqual(["exact", "alias"]);
+    expect(matchEntries(entries, "  ").map((r) => r.item.id)).toEqual(["alias", "miss", "exact"]);
+  });
+
   describe("search", () => {
+    it("matches only the current name and pinyin after an in-place rename", () => {
+      const entry = base({ name: "微信" });
+      expect(search([entry], "wx")).toEqual([{ item: entry, score: 1.4, keywordIndex: 0 }]);
+
+      entry.name = "计算器";
+      expect(matchEntries([entry], "wx")).toEqual([]);
+      expect(search([entry], "微信")).toEqual([]);
+      expect(search([entry], "计算器")[0].score).toBe(4);
+      expect(search([entry], "jsq")[0].score).toBe(1.4);
+      expect(matchEntries([entry], "jisuanqi")[0].score).toBe(1.4);
+    });
+
+    it("tracks target, kind and keyword edits without replacing the entry", () => {
+      const entry = base({ target: "C:\\Apps\\Old.exe", keywords: ["one", "two"] });
+      expect(search([entry], "old")[0].score).toBe(1.8);
+
+      entry.target = "https://Example.org/New.exe?from=old";
+      expect(search([entry], "old")).toEqual([]);
+      expect(search([entry], "new")[0].score).toBe(1.8);
+      expect(search([entry], "example.org")).toEqual([]);
+      entry.kind = "url";
+      expect(matchEntries([entry], "example.org")[0].score).toBe(1.8);
+
+      entry.keywords[1] = "NEW";
+      expect(search([entry], "two")).toEqual([]);
+      expect(matchEntries([entry], "new")).toEqual([{ item: entry, score: 3, keywordIndex: 1 }]);
+      entry.keywords.pop();
+      expect(search([entry], "new")[0].score).toBe(1.8);
+    });
+
     it("matches names case-insensitively by prefix before contains", () => {
       const entries = [
         base({ id: "contains", name: "My Notes" }),

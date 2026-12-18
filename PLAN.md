@@ -2,6 +2,7 @@
 
 > 个人 Windows 快捷启动器。Rust + Tauri 2 后端，React + TypeScript + Vite 前端。
 > 本文是当前进度、协作边界与后续工作的索引；产品需求边界以 `launcher-handoff.md` 为准。
+> **历史计划**：主搜索聚合、Skills 字母分组等旧口径已被取代；现行交互见 [README](README.md)，最新进度和验收项见[功能扫描报告第 12 节](docs/feature-scan-and-dev-plan.md#12-2026-12-15-至-12-18-进展快照)。
 
 ## 0. 协作边界（先读这条）
 

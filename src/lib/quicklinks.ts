@@ -14,7 +14,7 @@ export interface QuicklinkMatch {
   target: string;
 }
 
-/** URL-encodes a query; spaces become %20, which every search engine takes. */
+/** Form-style query encoding: spaces become '+'. */
 export function encodeQuery(query: string): string {
   return encodeURIComponent(query.trim()).replace(/%20/g, "+");
 }
@@ -23,44 +23,27 @@ export function isQuicklink(entry: LauncherEntry): boolean {
   return entry.target.includes("{query}");
 }
 
-/** The first word must be the link's name or one of its keywords. */
-function headMatches(entry: LauncherEntry, head: string): boolean {
-  const lower = head.toLocaleLowerCase();
-  const name = entry.name.toLocaleLowerCase();
-  if (name === lower || name.startsWith(lower) || name.includes(lower)) return true;
-  return entry.keywords.some((keyword) => {
-    const word = keyword.toLocaleLowerCase();
-    return word === lower || word.startsWith(lower) || lower.startsWith(word);
-  });
-}
-
-/**
- * Finds the link a query is asking to fill in. Needs at least two words: the
- * first names the link, the rest is the query. The longest name wins, so "gh"
- * and "gh issue" can both exist.
- */
+/** Match whole words; a longer alias reserves its prefix even before an argument is typed. */
 export function resolveQuicklink(entries: LauncherEntry[], rawQuery: string): QuicklinkMatch | null {
-  const query = rawQuery.trim();
-  const space = query.search(/\s/);
-  if (space <= 0) return null;
-  const head = query.slice(0, space);
-  const rest = query.slice(space).trim();
-
-  let best: LauncherEntry | null = null;
+  const words = Array.from(rawQuery.matchAll(/\S+/g));
+  if (words.length < 2) return null;
+  const lower = words.map(([word]) => word.toLocaleLowerCase());
+  let best: LauncherEntry | undefined;
+  let consumed = 0;
   for (const entry of entries) {
     if (!isQuicklink(entry)) continue;
-    if (!headMatches(entry, head)) continue;
-    const better =
-      !best ||
-      entry.name.length < best.name.length ||
-      (entry.name.length === best.name.length && entry.name < best.name);
-    if (better) best = entry;
+    for (const label of [entry.name, ...entry.keywords]) {
+      const parts = label.toLocaleLowerCase().match(/\S+/g);
+      if (!parts || parts.length <= consumed || parts.length > words.length) continue;
+      if (parts.every((word, i) => word === lower[i])) {
+        best = entry;
+        consumed = parts.length;
+      }
+    }
   }
-  if (!best) return null;
-  const filled = rest
-    ? best.target.replaceAll("{query}", encodeQuery(rest))
-    : best.target.replaceAll("{query}", "");
-  return { entry: best, query: rest, target: filled };
+  if (!best || consumed === words.length) return null;
+  const query = rawQuery.slice(words[consumed].index).trimEnd();
+  return { entry: best, query, target: best.target.replaceAll("{query}", encodeQuery(query)) };
 }
 
 /** URL without scheme, for the row subtitle ("github.com/search?q=…"). */
@@ -95,6 +78,19 @@ if (import.meta.vitest) {
       expect(resolveQuicklink(entries, "bd 中文")?.target).toBe(
         "https://www.baidu.com/s?wd=%E4%B8%AD%E6%96%87",
       );
+    });
+
+    it("consumes the longest complete name or keyword, preserving the remaining query", () => {
+      const generic = link("gh", "https://example.com/all?q={query}");
+      const issues = link("GitHub Issues", "https://example.com/issues?q={query}", ["gh issue"]);
+      const links = [generic, issues];
+      expect(resolveQuicklink(links, " GH\tissue  123  open ")).toEqual({
+        entry: issues, query: "123  open", target: "https://example.com/issues?q=123++open",
+      });
+      expect(resolveQuicklink(links, "github issues 42")?.entry).toBe(issues);
+      expect(resolveQuicklink(links, "gh issued 123")?.entry).toBe(generic);
+      expect(resolveQuicklink(links, "g 123")).toBeNull();
+      expect(resolveQuicklink(links, "gh issue")).toBeNull();
     });
 
     it("needs a name and a query", () => {

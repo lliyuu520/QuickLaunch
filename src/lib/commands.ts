@@ -1,11 +1,13 @@
+import { matchesSkillText } from "./skills";
 import type {
   BuiltinCommand,
+  FileHit,
   LauncherEntry,
   NoteItem,
   SkillItem,
   SystemCommandId,
 } from "./types";
-import type { Ranked } from "./search";
+import { compareUsage, type Ranked } from "./search";
 import { notePreview, noteTitle } from "./notes";
 import { matchesPinyin } from "./pinyin";
 import type { CalcResult } from "./calculator";
@@ -205,6 +207,8 @@ export type ListRow =
   | { type: "system"; command: SystemCommand }
   | { type: "calc"; result: CalcResult }
   | { type: "quicklink"; label: string; target: string }
+  | { type: "qr"; text: string }
+  | { type: "file"; hit: FileHit }
   | { type: "search"; query: string }
   | { type: "entry"; entry: LauncherEntry };
 
@@ -216,7 +220,7 @@ export function rowDomId(row: ListRow): string {
     case "note":
       return `result-note-${row.note.id}`;
     case "skill":
-      return `result-skill-${row.skill.name}`;
+      return `result-skill-${encodeURIComponent(row.skill.path)}`;
     case "clip":
       return `result-clip-${row.clip.id}`;
     case "system":
@@ -225,6 +229,10 @@ export function rowDomId(row: ListRow): string {
       return "result-calc";
     case "quicklink":
       return "result-quicklink";
+    case "qr":
+      return "result-qr";
+    case "file":
+      return `result-file-${encodeURIComponent(row.hit.path)}`;
     case "search":
       return "result-web-search";
     case "entry":
@@ -280,8 +288,16 @@ export interface RowSources {
   calc?: CalcResult | null;
   /** A quicklink about to be opened with the typed query. */
   quicklink?: { label: string; target: string } | null;
+  /** "qr <text>": the text to show as a QR code. */
+  qr?: string | null;
+  /** Everything hits for "f <word>". */
+  files?: FileHit[] | null;
   /** Offer the web-search fallback (no result at all). */
   webSearch?: string | null;
+  /** Leave the built-ins and system commands out of the unqueried list: the
+   * launch screen starts things, so with nothing typed it lists only programs
+   * and files. A query still reaches everything. */
+  entriesOnly?: boolean;
 }
 
 /** How a skill matched: its name, then its description. */
@@ -289,9 +305,7 @@ export function skillScore(skill: SkillItem, rawQuery: string): number | null {
   const query = rawQuery.trim().toLocaleLowerCase();
   if (!query) return 0.65;
   const name = skill.name.toLocaleLowerCase();
-  const words = query.split(/\s+/).filter(Boolean);
-  const haystack = `${name} ${skill.description.toLocaleLowerCase()}`;
-  if (words.every((word) => haystack.includes(word))) {
+  if (matchesSkillText(skill, query)) {
     if (name === query) return 3;
     if (name.startsWith(query)) return 2.5;
     if (name.includes(query)) return 1;
@@ -301,10 +315,12 @@ export function skillScore(skill: SkillItem, rawQuery: string): number | null {
 }
 
 /** Ties: built-ins and system commands first (no usage history), then notes
- * and skills, then programs in the order `search` produced. */
+ * and skills, then programs. Only programs use a usage tiebreaker. */
 const TYPE_ORDER = {
   calc: 0,
   quicklink: 0,
+  qr: 0,
+  file: 2,
   command: 1,
   system: 1,
   skill: 2,
@@ -336,18 +352,33 @@ export function mergeRows(sources: RowSources, rawQuery: string): RankedRow[] {
       keywordIndex: 0,
     });
   }
-
-  for (const command of visibleCommands(rawQuery)) {
+  if (sources.qr) {
     rows.push({
-      row: { type: "command", command },
-      score: commandScore(command.name, rawQuery) ?? -1,
+      row: { type: "qr", text: sources.qr },
+      score: 98,
       keywordIndex: 0,
     });
   }
+  // Everything hits sit above programs but below the inline commands, keeping
+  // Everything's own relevance order.
+  for (const hit of sources.files ?? []) {
+    rows.push({ row: { type: "file", hit }, score: 2, keywordIndex: 0 });
+  }
 
-  for (const command of systemCommandsFor(rawQuery)) {
-    const score = systemScore(command, query);
-    if (score !== null) rows.push({ row: { type: "system", command }, score, keywordIndex: 0 });
+  // Only the unqueried list is narrowed: typing "锁屏" must still find it.
+  if (!sources.entriesOnly || query) {
+    for (const command of visibleCommands(rawQuery)) {
+      rows.push({
+        row: { type: "command", command },
+        score: commandScore(command.name, rawQuery) ?? -1,
+        keywordIndex: 0,
+      });
+    }
+
+    for (const command of systemCommandsFor(rawQuery)) {
+      const score = systemScore(command, query);
+      if (score !== null) rows.push({ row: { type: "system", command }, score, keywordIndex: 0 });
+    }
   }
 
   for (const note of sources.notes ?? []) {
@@ -381,12 +412,14 @@ export function mergeRows(sources: RowSources, rawQuery: string): RankedRow[] {
     rows.push({ row: { type: "search", query: sources.webSearch }, score: 0.05, keywordIndex: 0 });
   }
 
-  return rows.sort(
-    (a, b) =>
-      b.score - a.score ||
-      TYPE_ORDER[a.row.type] - TYPE_ORDER[b.row.type] ||
-      a.keywordIndex - b.keywordIndex,
-  );
+  return rows.sort((a, b) => {
+    const order = b.score - a.score || TYPE_ORDER[a.row.type] - TYPE_ORDER[b.row.type];
+    if (order) return order;
+    if (a.row.type === "entry" && b.row.type === "entry") {
+      return compareUsage(a.row.entry, b.row.entry) || a.keywordIndex - b.keywordIndex;
+    }
+    return 0; // Stable sort preserves Everything's relevance order.
+  });
 }
 
 /** The calculator row's title: the answer, with the bases / time below. */
@@ -427,6 +460,24 @@ if (import.meta.vitest) {
   });
 
   describe("mergeRows", () => {
+    it("orders by score, then type, then program usage regardless of keyword position", () => {
+      const entries = [
+        { item: entry("rare", "Alpha"), score: 2, keywordIndex: 0 },
+        { item: entry("used", "Beta", { useCount: 8 }), score: 2, keywordIndex: 0 },
+        { item: entry("pin", "Gamma", { pinned: true }), score: 2, keywordIndex: 1 },
+        { item: entry("exact", "Tool"), score: 4, keywordIndex: 0 },
+      ];
+      const files = ["z.txt", "a.txt"].map((name) => ({ path: name, name, size: 1, modified: 0 }));
+      expect(mergeRows({ entries, files }, "tool").map(({ row }) => rowDomId(row))).toEqual([
+        "result-exact",
+        "result-file-z.txt",
+        "result-file-a.txt",
+        "result-pin",
+        "result-used",
+        "result-rare",
+      ]);
+    });
+
     it("keeps an exact program keyword above the built-ins", () => {
       const rows = mergeRows(
         { entries: [{ item: entry("a", "Visual Studio Code", { keywords: ["vsc"] }), score: 3, keywordIndex: 0 }] },
@@ -448,6 +499,41 @@ if (import.meta.vitest) {
       expect(common.map((c) => c.id)).not.toContain("shutdown");
       expect(systemCommandsFor("关机").map((c) => c.id)).toEqual(["shutdown"]);
       expect(systemCommandsFor("系统")).toHaveLength(SYSTEM_COMMANDS.length);
+    });
+
+    it("lists only programs on the launch screen and keeps the typed list whole", () => {
+      const entries = [{ item: entry("a", "Notepad"), score: 0, keywordIndex: 0 }];
+      const launch = mergeRows({ entries, entriesOnly: true }, "");
+      expect(launch.map((r) => r.row.type)).toEqual(["entry"]);
+      expect(mergeRows({ entries }, "").map((r) => r.row.type)).toContain("command");
+      // Typing still reaches the built-ins and system commands.
+      expect(mergeRows({ entries: [], entriesOnly: true }, "锁屏").map((r) => r.row.type)).toEqual([
+        "system",
+      ]);
+      expect(mergeRows({ entries: [], entriesOnly: true }, "剪贴板").map((r) => r.row.type)).toEqual([
+        "command",
+      ]);
+    });
+
+    it("lists Everything hits above programs in their own order", () => {
+      const entries = [{ item: entry("a", "Notepad"), score: 0, keywordIndex: 0 }];
+      const files = [
+        { path: "C:\a\one.txt", name: "one.txt", size: 1, modified: 0 },
+        { path: "C:\a\two.txt", name: "two.txt", size: 2, modified: 0 },
+      ];
+      const rows = mergeRows({ entries, files }, "f txt");
+      const types = rows.map((r) => r.row.type);
+      expect(types.slice(0, 2)).toEqual(["file", "file"]);
+      expect(types).not.toContain("quicklink");
+      expect((rows[0].row as { hit: { name: string } }).hit.name).toBe("one.txt");
+    });
+
+    it("puts the qr row above programs and leaves it out when empty", () => {
+      const entries = [{ item: entry("a", "Notepad"), score: 0, keywordIndex: 0 }];
+      const withQr = mergeRows({ entries, qr: "https://example.com" }, "qr https://example.com");
+      expect(withQr[0].row).toEqual({ type: "qr", text: "https://example.com" });
+      expect(withQr.map((r) => r.row.type)).not.toContain("quicklink");
+      expect(mergeRows({ entries, qr: null }, "qr ").map((r) => r.row.type)).not.toContain("qr");
     });
   });
 }

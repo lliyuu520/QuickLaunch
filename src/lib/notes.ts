@@ -1,5 +1,13 @@
 import type { NoteColor, NoteItem } from "./types";
 
+export function isListDelete(
+  query: string,
+  event: Pick<KeyboardEvent, "key"> & Partial<Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat">>,
+): boolean {
+  return query === "" && event.key === "Delete" && !event.repeat &&
+    !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+}
+
 export const NOTE_COLORS: NoteColor[] = ["default", "yellow", "blue", "green", "pink"];
 
 export const NOTE_COLOR_LABEL: Record<NoteColor, string> = {
@@ -115,6 +123,14 @@ if (import.meta.vitest) {
     createdAt: 0,
     updatedAt: 0,
     ...over,
+  });
+
+  it("reserves modified and editing keys for text, never deletes on repeat", () => {
+    expect(isListDelete("", { key: "Delete" })).toBe(true);
+    expect(isListDelete("n 草稿", { key: "Backspace", ctrlKey: true })).toBe(false);
+    expect(isListDelete("筛选", { key: "Delete" })).toBe(false);
+    expect(isListDelete("", { key: "Delete", ctrlKey: true })).toBe(false);
+    expect(isListDelete("", { key: "Delete", repeat: true })).toBe(false);
   });
 
   describe("noteTitle", () => {

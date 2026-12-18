@@ -4,5 +4,6 @@ dist/
 artifacts/
 .tmp-*.mjs
 .agy-scan-prompt.md
+.agyreview/
 src-tauri/target/
 src-tauri/gen/

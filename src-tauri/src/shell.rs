@@ -1,12 +1,12 @@
 //! Single-instance guard, tray icon, global hotkey and window show/hide.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutEvent, ShortcutState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -16,6 +16,13 @@ use crate::win;
 
 pub const MAIN_WINDOW: &str = "main";
 pub const MAIN_WIDTH: f64 = 600.0;
+/// Height of a freshly launched window (search, clipboard, notes).
+const DEFAULT_HEIGHT: f64 = 420.0;
+/// The search view also draws the two-row pinned dock (≈95px) above the list.
+pub const SEARCH_HEIGHT: f64 = 515.0;
+/// The skills board draws two columns and needs the extra room.
+const SKILLS_HEIGHT: f64 = 640.0;
+static SHOW_GENERATION: AtomicU32 = AtomicU32::new(0);
 
 const TRAY_ID: &str = "quicklaunch-tray";
 const MENU_OPEN: &str = "open";
@@ -123,26 +130,53 @@ impl HotkeyState {
     /// only unregistered once the new one is live, so a rejected edit never
     /// leaves the app unreachable.
     pub fn apply(&self, spec: &str) -> Result<HotKey, String> {
+        self.apply_with(spec, || Ok(())).map(|(key, ())| key)
+    }
+
+    /// Reserve the new key without releasing the current or fallback key
+    /// until the configuration has been committed.
+    pub fn apply_with<T>(
+        &self,
+        spec: &str,
+        commit: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(HotKey, T), String> {
         let next = parse_hotkey(spec)?;
         let mut current = self.current.lock().unwrap();
         if Some(next) == *current {
-            return Ok(next);
+            return commit().map(|value| (next, value));
         }
         let previous = *current;
-        match self.app.global_shortcut().register(next) {
+        let mut fallback = self.fallback.lock().unwrap();
+        let promoted = *fallback == Some(next);
+        let registered = if promoted { Ok(()) } else { self.app.global_shortcut().register(next) };
+        match registered {
             Ok(()) => {
+                let saved = commit().map_err(|error| {
+                    if !promoted {
+                        if let Err(e) = self.app.global_shortcut().unregister(next) {
+                            log_line(&format!("hotkey rollback failed: {e}"));
+                        }
+                    }
+                    error
+                })?;
                 if let Some(old) = previous {
                     let _ = self.app.global_shortcut().unregister(old);
                 }
                 *current = Some(next);
                 *self.error.lock().unwrap() = None;
-                self.sync_directs();
-                // The configured hotkey works again; drop the backup so the
-                // app never holds two global hotkeys.
-                if let Some(backup) = self.fallback.lock().unwrap().take() {
-                    let _ = self.app.global_shortcut().unregister(backup);
+                if let Some(backup) = *fallback {
+                    if promoted {
+                        *fallback = None;
+                    } else {
+                        match self.app.global_shortcut().unregister(backup) {
+                            Ok(()) => *fallback = None,
+                            Err(e) => log_line(&format!("fallback hotkey unregister failed: {e}")),
+                        }
+                    }
                 }
-                Ok(next)
+                // The caller syncs direct keys after releasing these guards
+                // and, on save, after publishing the new config.
+                Ok((next, saved))
             }
             Err(e) => {
                 let detail = e.to_string();
@@ -319,6 +353,11 @@ pub fn on_hotkey_event(app: &AppHandle, event: ShortcutEvent) {
 /// Shows the window if hidden and switches it to `mode`, so a direct hotkey
 /// behaves like the tray entry for the same view.
 fn open_view(app: &AppHandle, mode: ShowMode) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || open_view_on_main(&handle, mode));
+}
+
+fn open_view_on_main(app: &AppHandle, mode: ShowMode) {
     let open = app
         .get_webview_window(MAIN_WINDOW)
         .filter(|window| window.is_visible().unwrap_or(false));
@@ -530,20 +569,22 @@ fn parse_code(token: &str) -> Option<Code> {
 
 /// Called from the hotkey handler and the tray menu.
 pub fn toggle_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
-        return;
-    };
-    let visible = window.is_visible().unwrap_or(false);
-    let focused = window.is_focused().unwrap_or(false) || win::is_own_foreground(&window);
-    if visible && focused {
-        hide_window(app);
-    } else {
-        show_window(app);
-    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(MAIN_WINDOW) else { return; };
+        let visible = window.is_visible().unwrap_or(false);
+        let focused = window.is_focused().unwrap_or(false) || win::is_own_foreground(&window);
+        if visible && focused {
+            hide_window_on_main(&handle);
+        } else {
+            show_window_with(&handle, None);
+        }
+    });
 }
 
-pub fn show_window(app: &AppHandle) {
-    show_window_with(app, None);
+fn show_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || show_window_with(&handle, None));
 }
 
 /// What the window is opened for when it was not already visible. The
@@ -565,17 +606,19 @@ fn show_window_with(app: &AppHandle, mode: Option<ShowMode>) {
     // Remember where the user was before we take focus: a screenshot taken
     // shortly after is attributed to that window, and "粘贴" goes back there.
     win::remember_foreground();
-    let _ = window.set_size(tauri::LogicalSize::new(MAIN_WIDTH, 420.0));
-    // The launcher may not be the active app when the hotkey fires (e.g. the
-    // hotkey press goes to another window), so steal foreground explicitly.
-    // Show first, then move: placing a hidden window can be undone by Windows'
-    // initial placement, leaving it off-screen for the current monitor.
+    let mode = mode.unwrap_or_else(|| initial_view(app));
+    let generation = SHOW_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let monitor = win::cursor_position()
+        .and_then(|(x, y)| window.monitor_from_point(x as f64, y as f64).ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    // Show first: Windows may override placement of a hidden window.
+    SHOWN_AT.store(now_ms(), Ordering::SeqCst);
     let _ = window.show();
-    place_window(&window);
+    resize_window(&window, mode, monitor.as_ref(), None);
     win::force_foreground(&window);
     let _ = window.set_focus();
-    let mode = mode.unwrap_or_else(|| initial_view(app));
-    let _ = app.emit_to(MAIN_WINDOW, "launcher://shown", mode);
+    let _ = app.emit_to(MAIN_WINDOW, "launcher://shown", Shown { mode, generation });
     // Windows can activate the previous window instead of the one just shown
     // when the press came from another app; re-assert focus once activation
     // has settled.
@@ -589,7 +632,7 @@ fn show_window_with(app: &AppHandle, mode: Option<ShowMode>) {
             let Some(window) = handle.get_webview_window(MAIN_WINDOW) else {
                 return;
             };
-            if !window.is_visible().unwrap_or(false) {
+            if generation != SHOW_GENERATION.load(Ordering::SeqCst) || !window.is_visible().unwrap_or(false) {
                 return;
             }
             if win::is_own_foreground(&window) {
@@ -599,12 +642,11 @@ fn show_window_with(app: &AppHandle, mode: Option<ShowMode>) {
             let _ = window.set_focus();
         }
     });
-    SHOWN_AT.store(now_ms(), Ordering::SeqCst);
     log_line("window shown");
 }
 
 /// How the window was summoned; the UI picks the focused panel from it.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShowMode {
     Search,
@@ -613,42 +655,112 @@ pub enum ShowMode {
     Skills,
 }
 
+impl ShowMode {
+    fn height(self) -> f64 {
+        match self {
+            Self::Skills => SKILLS_HEIGHT,
+            Self::Search => SEARCH_HEIGHT,
+            _ => DEFAULT_HEIGHT,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Shown {
+    mode: ShowMode,
+    generation: u32,
+}
+
+/// Resize the current showing in place; delayed IPC from a prior showing is stale.
+pub fn set_view_height(app: &AppHandle, view: ShowMode, generation: u32) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(MAIN_WINDOW) else { return };
+        if generation != SHOW_GENERATION.load(Ordering::SeqCst) || !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        let monitor = window.current_monitor().ok().flatten();
+        let position = window.outer_position().ok();
+        resize_window(&window, view, monitor.as_ref(), position);
+    });
+}
+
 pub fn hide_window(app: &AppHandle) {
+    let generation = SHOW_GENERATION.load(Ordering::SeqCst);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if generation == SHOW_GENERATION.load(Ordering::SeqCst) {
+            hide_window_on_main(&handle);
+        }
+    });
+}
+
+fn hide_window_on_main(app: &AppHandle) {
+    SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
     crate::clipboard::store().resume();
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.hide();
+        // `hide()` is a no-op for this window's flag combination, so the OS
+        // frame has to be hidden directly or Escape does nothing (see
+        // `win::hide_native`).
+        win::hide_native(&window);
     }
     let _ = app.emit_to(MAIN_WINDOW, "launcher://hidden", ());
     log_line("window hidden");
 }
 
-/// Centres the window horizontally on the work area of the monitor under the
-/// cursor, 22% from the top. Sizes are converted with the monitor's own DPI so
-/// the window keeps its logical size on mixed-DPI setups.
-fn place_window(window: &tauri::WebviewWindow) {
-    let cursor = win::cursor_position().or_else(|| {
-        window.cursor_position().ok().map(|p| (p.x as i32, p.y as i32))
-    });
-    let monitor = match cursor {
-        Some((x, y)) => window.monitor_from_point(x as f64, y as f64).ok().flatten(),
-        None => window.primary_monitor().ok().flatten(),
-    };
+fn clamp_axis(position: i32, origin: i32, available: u32, length: u32) -> i32 {
+    let end = (i64::from(origin) + i64::from(available.saturating_sub(length)))
+        .min(i64::from(i32::MAX)) as i32;
+    position.clamp(origin, end)
+}
+
+fn fit_axis(logical: f64, scale: f64, available: u32, frame: u32) -> u32 {
+    ((logical * scale).round() as u32).min(available.saturating_sub(frame)).max(1)
+}
+
+/// Use the target monitor's DPI for summons and the current monitor's work
+/// area for page changes. Reserve space for any non-client frame.
+fn resize_window(
+    window: &tauri::WebviewWindow,
+    mode: ShowMode,
+    monitor: Option<&tauri::Monitor>,
+    position: Option<tauri::PhysicalPosition<i32>>,
+) {
     let Some(monitor) = monitor else {
-        let _ = window.center();
+        let _ = window.set_size(tauri::LogicalSize::new(MAIN_WIDTH, mode.height()));
+        if position.is_none() { let _ = window.center(); }
         return;
     };
-    let scale = monitor.scale_factor();
     let area = monitor.work_area();
-    let width = (MAIN_WIDTH * scale).round() as i32;
-    let height = window
-        .inner_size()
-        .map(|s| s.height as i32)
-        .unwrap_or((420.0 * scale) as i32);
-    let x = area.position.x + ((area.size.width as i32 - width) / 2).max(0);
-    let y = area.position.y + ((area.size.height as f64 * 0.22) as i32).max(0);
-    let x = x.clamp(area.position.x, area.position.x + area.size.width as i32 - width);
-    let y = y.clamp(area.position.y, area.position.y + area.size.height as i32 - height);
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    let scale = monitor.scale_factor();
+    let (frame_x, frame_y) = match (window.outer_size(), window.inner_size()) {
+        (Ok(outer), Ok(inner)) => (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height)),
+        _ => (0, 0),
+    };
+    let width = fit_axis(MAIN_WIDTH, scale, area.size.width, frame_x);
+    let height = fit_axis(mode.height(), scale, area.size.height, frame_y);
+    let outer_width = width.saturating_add(frame_x);
+    let outer_height = height.saturating_add(frame_y);
+    let point = position.unwrap_or_else(|| tauri::PhysicalPosition::new(
+        area.position.x.saturating_add((area.size.width.saturating_sub(outer_width) / 2) as i32),
+        area.position.y.saturating_add((f64::from(area.size.height) * 0.22) as i32),
+    ));
+    let target = tauri::PhysicalPosition::new(
+        clamp_axis(point.x, area.position.x, area.size.width, outer_width),
+        clamp_axis(point.y, area.position.y, area.size.height, outer_height),
+    );
+    // Move to the target monitor before sizing so the DPI transition cannot
+    // rescale a size already calculated for that monitor.
+    let _ = window.set_position(target);
+    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+    if let Ok(outer) = window.outer_size() {
+        let final_position = tauri::PhysicalPosition::new(
+            clamp_axis(target.x, area.position.x, area.size.width, outer.width),
+            clamp_axis(target.y, area.position.y, area.size.height, outer.height),
+        );
+        let _ = window.set_position(final_position);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -744,14 +856,18 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             hide_window(window.app_handle());
         }
         WindowEvent::Focused(false) => {
+            let handle = window.app_handle().clone();
+            let generation = SHOW_GENERATION.load(Ordering::SeqCst);
+            let shown_at = SHOWN_AT.load(Ordering::SeqCst);
+            // Empty-desktop click: hide now instead of after the blur poll.
+            let on_desktop = desktop_foreground();
             // A click inside the window can briefly hand the foreground to the
             // WebView2 child window, the desktop or a third-party tool before
             // it lands. Hide only once the click has finished and focus is
             // genuinely somewhere else.
-            let handle = window.app_handle().clone();
             std::thread::spawn(move || {
-                let shown_at = SHOWN_AT.load(Ordering::SeqCst);
-                for _ in 0..BLUR_POLLS {
+                let polls = if on_desktop { 1 } else { BLUR_POLLS };
+                for _ in 0..polls {
                     std::thread::sleep(BLUR_POLL);
                     let Some(window) = handle.get_webview_window(MAIN_WINDOW) else {
                         return;
@@ -773,9 +889,27 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                     }) {
                         return;
                     }
+                    if on_desktop {
+                        break;
+                    }
                 }
-                log_line(&format!("hide (foreground={})", win::foreground_title()));
-                hide_window(&handle);
+                let app = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let Some(window) = app.get_webview_window(MAIN_WINDOW) else { return; };
+                    if generation != SHOW_GENERATION.load(Ordering::SeqCst)
+                        || !should_hide_after_blur(BlurFacts {
+                            visible: window.is_visible().unwrap_or(false),
+                            focused: window.is_focused().unwrap_or(false),
+                            own_foreground: win::is_own_foreground(&window),
+                            since_show_ms: now_ms() - shown_at,
+                            mouse_down: win::mouse_button_down(),
+                            interacting: *INTERACTING.lock().unwrap(),
+                            panel_open: *PANEL_OPEN.lock().unwrap(),
+                        })
+                    { return; }
+                    log_line(&format!("hide (foreground={})", win::foreground_title()));
+                    hide_window_on_main(&app);
+                });
             });
         }
         _ => {}
@@ -798,8 +932,23 @@ const SHOW_GRACE_MS: i64 = 400;
 /// launcher usually hands the foreground to a helper window and back. The
 /// hide decision therefore watches the foreground for a moment and only hides
 /// when it stays with a third-party window the whole time.
+///
+/// A click on bare desktop gives the foreground to Explorer's "Program
+/// Manager" window, which is another process, so it used to count as a real
+/// switch and only hid after this delay. That window is the desktop itself;
+/// it hides right away (see `desktop_foreground`).
 const BLUR_POLL: std::time::Duration = std::time::Duration::from_millis(80);
 const BLUR_POLLS: u32 = 3;
+
+/// Windows Explorer's class for the desktop window.
+const DESKTOP_CLASS: &str = "Progman";
+
+/// The foreground window is the desktop, i.e. a click on empty space. The
+/// desktop window may sit below the taskbar in Z-order, so it is matched by
+/// class rather than by comparing it with the shell window.
+fn desktop_foreground() -> bool {
+    win::foreground_class() == DESKTOP_CLASS
+}
 
 /// Everything the hide decision depends on, kept separate so it can be tested.
 struct BlurFacts {
@@ -863,6 +1012,15 @@ pub fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skills_window_fits_high_dpi_and_oversized_axes_do_not_panic() {
+        assert_eq!(fit_axis(ShowMode::Skills.height(), 1.25, 728, 8), 720);
+        assert_eq!(fit_axis(MAIN_WIDTH, 1.75, 600, 8), 592);
+        assert_eq!(clamp_axis(100, -700, 600, 800), -700);
+        assert_eq!(clamp_axis(-150, -700, 600, 200), -300);
+        assert_eq!(clamp_axis(-580, -700, 600, 200), -580);
+    }
+
     use super::*;
 
     fn blur_facts() -> BlurFacts {

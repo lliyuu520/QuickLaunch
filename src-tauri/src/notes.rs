@@ -1,8 +1,8 @@
 //! Quick notes: a few one-line captures and drafts, kept in their own
 //! versioned JSON file next to the clipboard history.
 //!
-//! Same storage rules as the other modules: atomic writes, an unreadable file
-//! is moved aside as `notes.broken-<ts>.json` instead of being overwritten, and
+//! The JSON is atomically replaced. Damaged bytes are backed up separately,
+//! unreadable sources block writes until reopened, and
 //! the file is separate from `launcher.json` so a broken config never takes the
 //! notes with it. Content is plain text (a light Markdown subset is handled by
 //! the UI) with `{date}` / `{time}` / `{clipboard}` snippets expanded when a
@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -182,35 +182,67 @@ fn truncate_content(content: &str) -> String {
 // Storage
 // ---------------------------------------------------------------------------
 
+// Failed reads/backups never grant permission to overwrite, even if the
+// filesystem later recovers. Reopening reloads the real source in that case.
+enum Source {
+    Ready,
+    Preserved { bytes: Vec<u8>, backup: PathBuf },
+    Blocked(String),
+}
+
+impl Source {
+    fn load(path: &Path) -> (Self, Vec<NoteItem>) {
+        match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<NotesFile>(&bytes) {
+                Ok(file) if file.schema_version == SCHEMA_VERSION => (Self::Ready, file.notes),
+                _ => match crate::storage::preserve_broken(path, &bytes) {
+                    Ok(backup) => (Self::Preserved { bytes, backup }, Vec::new()),
+                    Err(e) => (Self::Blocked(format!("无法备份原便签：{e}")), Vec::new()),
+                },
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                (Self::Ready, Vec::new()),
+            Err(e) => (Self::Blocked(format!("无法读取原便签：{e}")), Vec::new()),
+        }
+    }
+
+    fn allow_write(&self, path: &Path, empty: bool) -> Result<(), String> {
+        match self {
+            Self::Ready => Ok(()),
+            Self::Blocked(reason) => Err(format!("{reason}；请重新打开后再保存")),
+            Self::Preserved { .. } if empty => Err("未用空白清单覆盖损坏的便签".into()),
+            Self::Preserved { bytes, backup } => {
+                if fs::read(path).as_ref().ok() == Some(bytes)
+                    && fs::read(backup).as_ref().ok() == Some(bytes)
+                {
+                    Ok(())
+                } else {
+                    Err("便签原文件或损坏备份已变化；请重新打开后再保存".into())
+                }
+            }
+        }
+    }
+}
+
 pub struct NoteStore {
     dir: PathBuf,
-    notes: Mutex<Vec<NoteItem>>,
-    broken: Mutex<bool>,
+    notes: Mutex<Arc<NotesFile>>,
+    writer: Mutex<Source>,
 }
 
 impl NoteStore {
     pub fn new(base_dir: &Path) -> Self {
         let dir = base_dir.to_path_buf();
-        let _ = fs::create_dir_all(&dir);
-        let mut notes = Vec::new();
-        let mut broken = false;
-        let path = dir.join(NOTES_FILE);
-        if let Ok(text) = fs::read_to_string(&path) {
-            match serde_json::from_str::<NotesFile>(&text) {
-                Ok(file) if file.schema_version == SCHEMA_VERSION => notes = file.notes,
-                Ok(_) | Err(_) => {
-                    broken = true;
-                    let stamp = crate::shell::now_ms();
-                    let _ = fs::rename(&path, dir.join(format!("notes.broken-{stamp}.json")));
-                    crate::shell::log_line("notes file unreadable; moved aside");
-                }
-            }
-        }
+        let (source, mut notes) = match fs::create_dir_all(&dir) {
+            Ok(()) => Source::load(&dir.join(NOTES_FILE)),
+            Err(e) => (Source::Blocked(format!("无法访问便签目录：{e}")), Vec::new()),
+        };
         sort_notes(&mut notes);
         Self {
             dir,
-            notes: Mutex::new(notes),
-            broken: Mutex::new(broken),
+            notes: Mutex::new(Arc::new(NotesFile { schema_version: SCHEMA_VERSION, notes })),
+            writer: Mutex::new(source),
         }
     }
 
@@ -219,15 +251,15 @@ impl NoteStore {
     }
 
     pub fn list(&self) -> Vec<NoteItem> {
-        self.notes.lock().unwrap().clone()
+        self.notes.lock().unwrap().notes.clone()
     }
 
     pub fn get(&self, id: &str) -> Option<NoteItem> {
-        self.notes.lock().unwrap().iter().find(|note| note.id == id).cloned()
+        self.notes.lock().unwrap().notes.iter().find(|note| note.id == id).cloned()
     }
 
     pub fn is_broken(&self) -> bool {
-        *self.broken.lock().unwrap()
+        !matches!(*self.writer.lock().unwrap(), Source::Ready)
     }
 
     /// Creates or updates a note; empty content with no title is not stored.
@@ -237,13 +269,12 @@ impl NoteStore {
         if content.trim().is_empty() && title.is_empty() {
             return Ok(None);
         }
-        let mut notes = self.notes.lock().unwrap();
-        let saved = {
+        self.transact(|notes| {
             let existing = draft
                 .id
                 .as_ref()
                 .and_then(|id| notes.iter().position(|note| &note.id == id));
-            match existing {
+            let saved = match existing {
                 Some(index) => {
                     let note = &mut notes[index];
                     note.title = title;
@@ -269,80 +300,121 @@ impl NoteStore {
                     notes.push(note.clone());
                     note
                 }
-            }
-        };
-        sort_notes(&mut notes);
-        drop(notes);
-        self.persist()?;
-        Ok(Some(saved))
+            };
+            Ok((Some(saved), true))
+        })
     }
 
-    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<NoteItem, String> {
-        let mut notes = self.notes.lock().unwrap();
-        let saved = {
+    fn edit_note(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut NoteItem) -> Result<(), String>,
+    ) -> Result<NoteItem, String> {
+        self.transact(|notes| {
             let note = notes
                 .iter_mut()
                 .find(|note| note.id == id)
                 .ok_or_else(|| "便签不存在".to_string())?;
-            note.pinned = pinned;
-            note.clone()
-        };
-        sort_notes(&mut notes);
-        drop(notes);
-        self.persist()?;
-        Ok(saved)
+            edit(note)?;
+            Ok((note.clone(), true))
+        })
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<NoteItem, String> {
+        self.edit_note(id, |note| { note.pinned = pinned; Ok(()) })
+    }
+
+    pub fn toggle_pinned(&self, id: &str) -> Result<NoteItem, String> {
+        self.edit_note(id, |note| { note.pinned = !note.pinned; Ok(()) })
+    }
+
+    pub fn toggle_checkbox(&self, id: &str, line: usize, now: i64) -> Result<NoteItem, String> {
+        self.edit_note(id, |note| {
+            note.content = toggle_checkbox(&note.content, line)
+                .ok_or_else(|| "这一行不是待办项".to_string())?;
+            note.updated_at = now;
+            Ok(())
+        })
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        {
-            let mut notes = self.notes.lock().unwrap();
+        self.transact(|notes| {
             let before = notes.len();
             notes.retain(|note| note.id != id);
-            if notes.len() == before {
-                return Ok(());
-            }
-        }
-        self.persist()
+            Ok(((), notes.len() != before))
+        })
     }
 
     pub fn persist(&self) -> Result<(), String> {
-        let notes = self.notes.lock().unwrap().clone();
-        let snapshot = NotesFile {
-            schema_version: SCHEMA_VERSION,
-            notes: notes.clone(),
-        };
-        let json = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
-        write_atomic(&self.dir.join(NOTES_FILE), json.as_bytes())
+        self.transact(|_| Ok(((), true)))
+    }
+
+    // Serialize read/modify/write, including mirror order. Readers see only the last
+    // committed snapshot and never hold up publication while Markdown is exported.
+    fn transact<T>(
+        &self,
+        edit: impl FnOnce(&mut Vec<NoteItem>) -> Result<(T, bool), String>,
+    ) -> Result<T, String> {
+        let mut source = self.writer.lock().unwrap();
+        let mut notes = self.list();
+        let (result, changed) = edit(&mut notes)?;
+        if !changed {
+            return Ok(result);
+        }
+        sort_notes(&mut notes);
+        let path = self.dir.join(NOTES_FILE);
+        source.allow_write(&path, notes.is_empty())?;
+        let snapshot = Arc::new(NotesFile { schema_version: SCHEMA_VERSION, notes });
+        let json = serde_json::to_vec_pretty(&*snapshot).map_err(|e| e.to_string())?;
+        crate::storage::write_atomic(&path, &json)
             .map_err(|e| format!("保存便签失败：{e}"))?;
-        *self.broken.lock().unwrap() = false;
-        mirror_to_markdown(&notes);
-        Ok(())
+        *self.notes.lock().unwrap() = snapshot.clone();
+        *source = Source::Ready;
+        // Only the process-wide store owns the (global) Markdown folder;
+        // standalone stores (tests, scratch instances) stay JSON-only.
+        if STORE.get().is_some_and(|global| std::ptr::eq(global, self)) {
+            mirror_to_markdown(&snapshot.notes);
+        }
+        Ok(result)
     }
 }
 
 /// Optional mirror: when the user picked a folder in settings, every note is
 /// also written as `<title>.md` with YAML front matter, readable by Obsidian
-/// or any Markdown tool. Failures are logged, never surfaced: the JSON file
+/// or any Markdown tool. Files this mirror did not write for that same note
+/// are left untouched and reported through `markdown_warning`; the JSON file
 /// stays the source of truth.
 fn mirror_to_markdown(notes: &[NoteItem]) {
+    let _guard = MIRROR_LOCK.get_or_init(Default::default).lock().unwrap();
     let dir = NOTES_DIR
         .get()
         .map(|d| d.lock().unwrap().clone())
         .unwrap_or_default();
     if dir.is_empty() {
+        set_markdown_warning(None);
         return;
     }
     let dir = PathBuf::from(dir);
     if let Err(e) = fs::create_dir_all(&dir) {
         crate::shell::log_line(&format!("notes markdown mirror: cannot create {}: {e}", dir.display()));
+        set_markdown_warning(Some(format!("无法创建 Markdown 同步目录：{e}")));
         return;
     }
     let mut live = std::collections::HashSet::new();
+    let mut skipped = Vec::new();
     for note in notes {
         let name = format!("{}.md", markdown_name(note));
         live.insert(name.clone());
+        let path = dir.join(&name);
+        // Never overwrite a file that is not this mirror's copy of the note.
+        if let Ok(existing) = fs::read_to_string(&path) {
+            if !existing.starts_with(&format!("---\nql-id: {}\n", note.id)) {
+                skipped.push(name);
+                continue;
+            }
+        }
         let body = markdown_body(note);
-        if let Err(e) = write_atomic(&dir.join(&name), body.as_bytes()) {
+        if let Err(e) = crate::storage::write_atomic(&path, body.as_bytes()) {
             crate::shell::log_line(&format!("notes markdown mirror failed: {e}"));
         }
     }
@@ -350,14 +422,28 @@ fn mirror_to_markdown(notes: &[NoteItem]) {
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let ours = fs::read_to_string(entry.path())
-                .map(|text| text.starts_with("---\nql-id:"))
-                .unwrap_or(false);
-            if ours && name.ends_with(".md") && !live.contains(&name) {
+            if !name.ends_with(".md") || live.contains(&name) {
+                continue;
+            }
+            let Some(id) = owned_markdown_id(&entry.path()) else { continue; };
+            if name == format!("{id}.md") || name.ends_with(&format!(" ({id}).md")) {
                 let _ = fs::remove_file(entry.path());
             }
         }
     }
+    set_markdown_warning(if skipped.is_empty() {
+        None
+    } else {
+        Some(format!("跳过已存在的同名文件（保留原文件）：{}", skipped.join("、")))
+    });
+}
+
+/// The note id in a mirror file's front matter, when the file carries one.
+fn owned_markdown_id(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let rest = text.strip_prefix("---\nql-id: ")?;
+    let line = rest.split('\n').next()?.trim_end_matches('\r').trim();
+    (!line.is_empty() && rest.starts_with(&format!("{line}\n"))).then(|| line.to_string())
 }
 
 /// File name for a note: title (or first line), unsafe characters replaced.
@@ -440,31 +526,13 @@ pub fn sync_markdown() {
     mirror_to_markdown(&store().list());
 }
 
-/// Same pattern as the config and clipboard writers: temp sibling, flush,
-/// then replace.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    {
-        use std::io::Write;
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    let mut last_err = None;
-    for _ in 0..5 {
-        match fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                last_err = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(40));
-            }
-        }
-    }
-    let _ = fs::remove_file(&tmp);
-    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+/// Conflicts skipped during the last mirror sync (None when clean or off).
+pub fn markdown_warning() -> Option<String> {
+    MARKDOWN_WARNING.get().and_then(|w| w.lock().unwrap().clone())
+}
+
+fn set_markdown_warning(warning: Option<String>) {
+    *MARKDOWN_WARNING.get_or_init(Default::default).lock().unwrap() = warning;
 }
 
 // ---------------------------------------------------------------------------
@@ -473,6 +541,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Folder that also receives one Markdown file per note (settings option).
 pub static NOTES_DIR: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
+
+static MARKDOWN_WARNING: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
+
+/// Serializes mirror runs (note edits race with the settings-tab refresh).
+static MIRROR_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
 
 static STORE: OnceLock<NoteStore> = OnceLock::new();
 
@@ -500,9 +573,9 @@ pub fn expanded_content(note: &NoteItem) -> String {
 }
 
 /// Puts the expanded note on the clipboard without touching the window.
-pub fn copy_note(id: &str) -> Result<NoteItem, String> {
+pub fn copy_note(app: &AppHandle, id: &str) -> Result<NoteItem, String> {
     let note = store().get(id).ok_or_else(|| "便签不存在".to_string())?;
-    win_clip::write_text(&expanded_content(&note))?;
+    win_clip::write_text(app, &expanded_content(&note))?;
     clipboard::store().mark_own_write();
     Ok(note)
 }
@@ -510,7 +583,7 @@ pub fn copy_note(id: &str) -> Result<NoteItem, String> {
 /// Copies the expanded note and pastes it into the window the user came from.
 pub fn paste_note(app: &AppHandle, id: &str) -> Result<NoteItem, String> {
     let note = store().get(id).ok_or_else(|| "便签不存在".to_string())?;
-    win_clip::write_text(&expanded_content(&note))?;
+    win_clip::write_text(app, &expanded_content(&note))?;
     clipboard::store().mark_own_write();
     crate::shell::hide_window(app);
     crate::win::paste_into_previous_window();
@@ -548,10 +621,63 @@ pub fn emit_changed(app: &AppHandle) {
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("quicklaunch-notes-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    struct TestDir(PathBuf);
+
+    impl std::ops::Deref for TestDir {
+        type Target = Path;
+        fn deref(&self) -> &Path { &self.0 }
+    }
+
+    impl AsRef<Path> for TestDir {
+        fn as_ref(&self) -> &Path { &self.0 }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    fn temp_dir(tag: &str) -> TestDir {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("quicklaunch-notes-{tag}-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot reserve test directory: {e}"),
+            }
+        }
+    }
+
+    fn draft(title: &str, content: &str) -> NoteDraft {
+        NoteDraft { id: None, title: title.into(), content: content.into(), tags: vec![], color: None }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_json_never_publishes_a_failed_edit() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("locked");
+        let store = NoteStore::new(&dir);
+        let old = store.upsert(draft("original", "- [ ] task"), 1).unwrap().unwrap();
+        let path = dir.join("notes.json");
+        let bytes = fs::read(&path).unwrap();
+        // A real Windows reader allowing reads but denying writes and replacement.
+        let lock = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        assert!(store.upsert(draft("new", "unsaved"), 2).is_err());
+        assert_eq!(store.list().len(), 1, "failed insert appeared in memory");
+        assert!(store.set_pinned(&old.id, true).is_err());
+        assert!(!store.get(&old.id).unwrap().pinned);
+        assert!(store.toggle_checkbox(&old.id, 0, 9).is_err());
+        assert_eq!(store.get(&old.id).unwrap().content, "- [ ] task");
+        assert!(store.delete(&old.id).is_err());
+        assert!(store.get(&old.id).is_some());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        drop(lock);
+        assert_eq!(NoteStore::new(&dir).list()[0].content, "- [ ] task");
+        store.delete(&old.id).unwrap();
+        assert!(NoteStore::new(&dir).list().is_empty());
     }
 
     fn note(id: &str, content: &str, updated_at: i64) -> NoteItem {
@@ -597,6 +723,67 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_checklist_and_pin_toggles_survive_reopening() {
+        let dir = temp_dir("toggles");
+        let store = NoteStore::new(&dir);
+        let note = store.upsert(draft("tasks", "- [ ] a\n- [ ] b\n- [ ] c"), 1).unwrap().unwrap();
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for line in 0..3 {
+                let (store, start, id) = (&store, &start, &note.id);
+                scope.spawn(move || {
+                    start.wait();
+                    store.toggle_checkbox(id, line, 2).unwrap();
+                    store.toggle_pinned(id).unwrap();
+                });
+            }
+        });
+        assert!(store.toggle_checkbox(&note.id, 3, 3).is_err());
+        let saved = NoteStore::new(&dir).get(&note.id).unwrap();
+        assert!(saved.pinned);
+        assert_eq!(saved.content, "- [x] a\n- [x] b\n- [x] c");
+        assert_eq!(saved.updated_at, 2);
+    }
+
+    #[test]
+    fn damaged_bytes_and_future_schema_are_preserved_before_replacement() {
+        for original in [&b"\xff\xfe\x80"[..], br#"{"schemaVersion":99,"notes":[],"future":"keep me"}"#] {
+            let dir = temp_dir("invalid");
+            let path = dir.join("notes.json");
+            fs::write(&path, original).unwrap();
+            let store = NoteStore::new(&dir);
+            assert!(store.is_broken());
+            assert_eq!(fs::read(&path).unwrap(), original);
+            let backups: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path())
+                .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("notes.broken-")).collect();
+            assert_eq!(backups.len(), 1);
+            assert_eq!(fs::read(&backups[0]).unwrap(), original);
+            assert!(store.persist().is_err(), "an empty snapshot is not a recovery action");
+            store.upsert(draft("replacement", "new data"), 2).unwrap();
+            assert!(!store.is_broken());
+            assert_eq!(NoteStore::new(&dir).list()[0].title, "replacement");
+            assert_eq!(fs::read(&backups[0]).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn recovered_source_is_not_overwritten_by_a_store_that_could_not_read_it() {
+        let dir = temp_dir("unreadable");
+        let path = dir.join("notes.json");
+        fs::create_dir(&path).unwrap(); // Read fails; this is not a missing file.
+        let store = NoteStore::new(&dir);
+        fs::remove_dir(&path).unwrap();
+        let restored = br#"{"schemaVersion":1,"notes":[{"id":"a","title":"restored","createdAt":1,"updatedAt":1}]}"#;
+        fs::write(&path, restored).unwrap();
+        assert!(store.is_broken());
+        assert!(store.persist().is_err());
+        assert!(store.upsert(draft("new", "no"), 2).is_err());
+        assert!(store.list().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), restored);
+        assert_eq!(NoteStore::new(&dir).list()[0].title, "restored");
+    }
+
+    #[test]
     fn store_roundtrips_and_keeps_broken_file() {
         let dir = temp_dir("rt");
         let store = NoteStore::new(&dir);
@@ -637,10 +824,8 @@ mod tests {
         assert_eq!(reloaded.list()[0].content, "hello 2");
         reloaded.delete(&created.id).unwrap();
         assert!(reloaded.list().is_empty());
-        let _ = fs::remove_dir_all(&dir);
 
         let broken_dir = temp_dir("broken");
-        fs::create_dir_all(&broken_dir).unwrap();
         fs::write(broken_dir.join(NOTES_FILE), "[ not an object").unwrap();
         let broken = NoteStore::new(&broken_dir);
         assert!(broken.is_broken());
@@ -649,14 +834,13 @@ mod tests {
             .flatten()
             .any(|e| e.file_name().to_string_lossy().contains("notes.broken-"));
         assert!(kept);
-        let _ = fs::remove_dir_all(&broken_dir);
     }
 
     #[test]
     fn markdown_mirror_writes_and_cleans_up() {
         let dir = temp_dir("md-store");
-        fs::create_dir_all(&dir).unwrap();
-        let store = NoteStore::new(&dir);
+        init(&dir);
+        let store = store();
         let note = store
             .upsert(
                 NoteDraft {
@@ -670,14 +854,18 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        store.persist().unwrap();
         let md = temp_dir("md-mirror");
-        // `set_markdown_dir` is the settings callback; its extra re-sync needs
-        // the app-level store, so the folder is set directly here.
-        *NOTES_DIR.get_or_init(Default::default).lock().unwrap() = md.display().to_string();
-        store.persist().unwrap();
         let name = format!("{}.md", markdown_name(&note));
         assert!(!name.contains('/') && !name.contains(':'), "{name}");
+        let path = md.join(&name);
+        let unrelated = md.join("another-instance.md");
+        fs::write(&path, "my existing file").unwrap();
+        fs::write(&unrelated, "---\nql-id: other\n---\n").unwrap();
+        set_markdown_dir(md.to_str().unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "my existing file");
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "---\nql-id: other\n---\n");
+        fs::remove_file(&path).unwrap();
+        sync_markdown();
         let text = fs::read_to_string(md.join(&name)).unwrap();
         assert!(text.starts_with("---
 ql-id: "));
@@ -686,10 +874,9 @@ ql-id: "));
         store.delete(&note.id).unwrap();
         store.persist().unwrap();
         assert!(!md.join(&name).exists(), "deleted notes leave the mirror");
-        *NOTES_DIR.get_or_init(Default::default).lock().unwrap() = String::new();
+        assert!(unrelated.exists());
+        set_markdown_dir("");
         assert!(markdown_dir().is_empty());
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&md);
     }
 
     #[test]
@@ -710,6 +897,5 @@ ql-id: "));
             .unwrap();
         assert!(result.is_none());
         assert!(store.list().is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 }

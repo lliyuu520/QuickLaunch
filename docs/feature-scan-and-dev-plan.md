@@ -1,7 +1,7 @@
 # QuickLaunch 功能扫描报告与开发计划
 
 > **文档性质**：代码复检 + 竞品扬长避短选型 + 分阶段开发计划。  
-> **最新复检与修复时间**：2026-12-11 16:23（Phase A 与 Phase A' 全部 Bug 及 Serde 契约问题已清零，Rust 48/48 + Vitest 23/23 全绿）  
+> **最新进度**：2026-12-15～18 的功能增量与优化路线见第 12 节（阶段一～五完成）；2026-12-12 代码评审口径见第 11 节；第 8–10 节保留历史验证记录。
 > **技术栈**：Tauri 2.13 + Rust (edition 2021) + React 19 + TypeScript 5.9 + Vite 7（纯原生宿主 + WebView2，无 Node 常驻运行时）  
 > **目标能力**：① 快速启动 ② 剪贴板历史 ③ 搜索 ④ 快捷便签（含 Skills 速查便签）（扩展规划：⑤ 个性化主题与材质系统 ⑥ AI / Agent 快捷执行，如 `agy xxxx`）  
 > **长期约束**：面向现代中高配 Windows 11 主机（**不考虑低配电脑与老旧系统降级兼容**，原生亚克力/云母/毛玻璃、节日氛围动效、完整拼音词库与多窗体验直接拉满）；不做重型插件平台与自研全盘索引；不引入 Node 常驻运行时；纯本地无账号绑定；AI 能力按需触发、凭据隔离、参数数组安全执行。
@@ -21,39 +21,41 @@
 
 ---
 
-## 1. 四大核心功能现状总览（16:23 清零快照）
+## 1. 四大核心功能现状总览（2026-12-12 13:22 核验快照）
 
-| 功能模块 | 当前状态 | 估算完成度 | 编译与测试实测状态 | 已落地核心能力（代码事实） | 剩余未完成功能（无已知阻断 Bug） |
+| 功能模块 | 当前状态 | 估算完成度 | 编译与测试实测状态 | 已落地核心能力（代码事实） | 现存 Bug 与剩余缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **① 快速启动** | **核心完成**（0 已知 Bug） | ~96% | Rust 48/48 通过；前端 build 通过 | 4 类入口管理与启动、Store 应用 COM `IApplicationActivationManager` 启动、图标缓存、系统自动扫描 + 强制重扫（`rescan_entries`，`CACHE_VERSION=3` 已过滤 `msoadfsb`/`tvsu`/`unopkg`）、全局热键与冲突降级、失焦防误关、托盘菜单全功能 + 开机启动双向同步、`Ctrl+K` 二级动作（管理员运行/打开目录/存为便签）、12 个内置 Windows 系统命令、`PickedPath` camelCase 契约已修复 | 1. **Quicklinks 带参模板**（`gh {query}`）与原始路径/URL 直达；<br>2. 待实机验收：150% DPI / 多屏 / IME / 浅深色走查、NSIS 安装包与 `README.md` |
-| **② 剪贴板历史** | **核心完成**（0 已知 Bug） | ~94% | Rust 单测全绿（含隐私暂停与 Serde 契约单测）；`vitest` `clips.ts` 7/7 通过 | 文本/图片（优先 `"PNG"` + `CF_DIB`）采集、图片回写双格式共存（`CF_DIB` + `PNG` 单次 `EmptyClipboard`）、隐私暂停 5 分钟与 3s 粘贴静音分离且 `ClipboardView.privacyRemaining` camelCase 契约已对齐、独立 `clipboard.json` + PNG 持久化与损坏保护、置顶优先排序、忽略应用与敏感密钥过滤、`Settings` 4 标签页完整接线、`Overlay` 全文/大图预览、`Ctrl+K` 语义动作（打开链接/打开目录/格式化 JSON/纯文本合并换行/存为便签）、来源应用搜索 | 未实现：`CF_HDROP` 文件复制、颜色/时间戳语义识别、按天自动过期、独立直达热键、多条合并粘贴 |
-| **③ 搜索** | **大幅升级完成**（中文拼音/模糊/统一排序已落地） | ~85% | `vitest` `search.ts` 9/9、`commands.ts` 3/3 通过 | 11 档分层打分（名称精确/前缀/多词 AND/可执行文件名与 URL 域名/中文拼音全拼与首字母 `pinyin-data.json`/模糊子序列/包含 + 关键词）、取消 8 条截断、`mergeRows` 统一融合内置入口/系统命令/便签/程序、`c `/`n ` 前缀路由、剪贴板支持按来源应用搜 | 1. **内联零延迟计算器与进制/时间戳换算**；<br>2. **Quicklinks / 网页搜索兜底**；<br>3. 主搜索框暂未直接聚合剪贴板明细条目（需输 `c ` 或点入口）；关键词/模糊命中未做多段高亮提示 |
-| **④ 快捷便签** | **自由便签 MVP 已完整落地**（0 已知 Bug；Skills 速查待开发） | ~80% | Rust `notes::tests` 6/6 通过；`vitest` `notes.ts` 4/4 通过 | 独立 `notes.rs` + `notes.json` 原子存储与损坏保护、9 个便签 IPC、`NoteList` / `NoteEditor`（500ms 防抖自动保存 + 失焦防丢保护 + 待办勾选先 flush 草稿再即时回显）、`Overlay` 阅读与待办勾选、`n <内容>` 1 秒捕获、剪贴板一键“存为便签”、`- [ ]` 待办、`{date}`/`{time}`/`{clipboard}` 单遍片段展开、可选 **Markdown 文件夹同步导出**（带 Frontmatter，兼容 Obsidian/OneDrive/Git） | 1. **Skills 速查便签**（融合 `skills_note.pyw`）；<br>2. **桌面可折叠悬浮便签窗** |
-| **⑤ 主题材质 / ⑥ AI 直达** | **规划中（未开始）** | 0% | — | 现有基础 `light`/`dark` 跟随系统 + 全 CSS 变量体系（`main.rs:219` 仍 `.transparent(false)`） | 主题与 Win11 原生材质（亚克力/云母/毛玻璃/透明 + 圣诞/万圣/春节皮肤）、`agy xxxx` AI CLI 快捷直达、远期内置 AI 均待开发 |
+| **① 快速启动** | **核心完成**（K-01 死锁已修，待真机复验） | ~98% | Rust 61/61 通过；前端 build 通过 | 4 类入口、Store 应用 COM 启动、图标缓存、强制重扫、12 个内置系统命令、`Ctrl+K` 二级动作、Quicklinks `{query}`、便携模式诊断、三槽位独立直达热键配置与设置页 | 1. ✅ **[P0 死锁 K-01 已修]** `apply()` 改为释放 `current` 锁后再调 `sync_directs()`，`main.rs` 降级分支补调；<br>2. **[P2 部分已修]** `restart_app` 保留原实例保护直到退出，替代进程等待交接；`setup_isolated` 在 Release `panic=abort` 下 `catch_unwind` 无效仍保留；<br>3. 待实机验收与 NSIS 打包、`README.md` |
+| **② 剪贴板历史** | **功能闭环完成**（K-02 已修，待真机复验） | ~96% | Rust 单测全绿（新增 DROPFILES 布局测试）；`vitest` `clips.ts` 9/9 通过 | 文本/PNG+CF_DIB 图片/文件列表（`CF_HDROP` 框架）、按天过期（`retention_days`）、5 分钟隐私暂停与倒计时、URL/目录/JSON/颜色/时间戳语义动作、全文/大图预览；剪贴板历史在独立页 | 1. ✅ **[P0 K-02 已修]** `DROPFILES.fWide` 由 `units[4]` 改到 `units[8]`，并补字节布局单测；<br>2. 选配未做：多条合并粘贴 |
+| **③ 搜索** | **核心与进阶均完成** | ~95% | `vitest` `search.ts` 9/9、`calculator` 7/7、`quicklinks` 2/2、`Highlight` 2/2、`commands` 3/3 通过 | 全词库中文拼音 + 多词 AND + 路径/域名 + 模糊子序列、多词高亮（`highlightParts`）与关键词徽标、**内联计算器/进制/时间戳**、**Quicklinks `{query}`**、**网页搜索兜底**、聚合启动入口与系统命令；`n ` / `c ` / `s ` 直达专用入口 | 选配未做：外挂 Everything 桥接（`f `）、当前窗口快速切换 |
+| **④ 快捷便签 & Skills** | **自由便签 + 内嵌 Skills 速查落地**（K-03 已修） | ~88% | Rust `notes` 6/6、`skills` 6/6；`vitest` `notes` 4/4 | 独立 `notes.rs` + `notes.json` 原子存储与损坏保护、`n ` 1 秒捕获、剪贴板转便签、`- [ ]` 待办与即时回显、`{date}`/`{time}`/`{clipboard}` 片段展开、可选 Markdown 文件夹导出；**Skills 速查板**（`skills.rs` + `SkillsBoard.tsx`，自动扫 `~/.agents/skills` & `~/.zcode/skills`） | 1. ✅ **[P1 K-03 已修]** `s <词>` 回车按 `SKILL.md` 路径定位，过滤与排序不再错选；<br>2. 未做：**统一桌面可折叠悬浮便签窗**（替代独立 PySide6 `skills_note.pyw`） |
+| **⑤ 主题材质 / ⑥ AI 直达** | **规划中（未开始）** | 0% | — | 现有基础 `light`/`dark` 跟随系统 + 全 CSS 变量体系（`main.rs:289` 仍 `.transparent(false)`） | 主题与 Win11 原生材质（亚克力/云母/毛玻璃/透明 + 圣诞/万圣/春节皮肤）、`agy xxxx` AI CLI 快捷直达、远期内置 AI 均待开发 |
 
-### 16:23 实测验证基线（全部通过）
+### 2026-12-12 13:22 实测验证基线（全部通过）
 
-| 检查命令 | 09:25 首轮 | 15:41 复检 | 16:10 复检 | **16:23 修复后** | 实测明细 |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| `cargo test --manifest-path src-tauri/Cargo.toml` | 编译失败 | 46 passed | 47 passed | **✅ 48 passed, 0 failed** | 新增 `commands::tests::ipc_views_serialize_camel_case_fields` |
-| `npm run build`（`tsc --noEmit && vite build`） | 通过 | 通过 | 通过 | **✅ 通过** | 56 modules，TypeScript 严格模式 0 error，产物 `414.57 kB` |
-| `npm test`（`vitest run`） | 12 passed | 23 passed | 23 passed | **✅ 23 passed, 0 failed** | `clips.ts` 7 + `notes.ts` 4 + `commands.ts` 3 + `search.ts` 9 |
+| 检查命令 | 12-11 09:25 | 12-11 16:23 | **12-12 13:22** | 实测明细 |
+| :--- | :---: | :---: | :---: | :--- |
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 编译失败 | 48 passed | **✅ 60 passed, 0 failed** | 新增 `skills`(6)、`clipboard` 文件/保留期/哈希(3)、`commands` 颜色/时间戳/兜底(2)、`discover` 过期缓存(1) |
+| `npm run build`（`tsc --noEmit && vite build`） | 通过 | 通过 | **✅ 通过** | 60 modules，TypeScript 严格模式 0 error，产物 `440.41 kB` |
+| `npm test`（`vitest run`） | 12 passed | 23 passed | **✅ 40 passed, 0 failed** | 8 个测试文件全部通过（新增 `calculator`/`quicklinks`/`Highlight`/`errors` 等） |
+| 契约与静态审计（Serde / 47 IPC / 11 事件 / NUL） | 多处缺口 | 契约对齐 | **✅ 全部对齐** | 所有跨 IPC 结构体均已 `camelCase`；11 个 `launcher://` 事件双端 1:1 匹配；0 NUL 字节 |
 
 ---
 
 ## 2. 复检关键代码发现（逐模块核对）
 
-### 2.1 已关闭问题确认（含 Phase A & Phase A' 全部修复）
-- ✅ **Store 应用启动死代码已修**（`src-tauri/src/launch.rs:89-152`）：COM `IApplicationActivationManager::ActivateApplication`。
-- ✅ **托盘右键菜单已补齐**（`src-tauri/src/shell.rs:33-99, 544-573`）：`MENU_OPEN` / `MENU_AUTOSTART` / `MENU_QUIT` / `MENU_NOTES`。
-- ✅ **B-01（`win_clip.rs` 图片双格式写入）已修**：单次 `EmptyClipboard()` + `put_block` 双写 `CF_DIB` & `PNG`，`alloc_block` 锁失败释放句柄。
-- ✅ **B-02 + S-01（剪贴板 5 分钟隐私暂停 + Serde `camelCase`）已修**：后端拆出 `privacy_until`（300s）与 `set_clipboard_privacy_pause`，`ClipboardView` 已加 `#[serde(rename_all = "camelCase")]` 并补单测 `ipc_views_serialize_camel_case_fields`。
-- ✅ **S-02（`PickedPath` & `NotesView` Serde `camelCase`）已修**：`PickedPath.is_dir` → `isDir`、`NotesView.markdown_dir` → `markdownDir` 与前端 `types.ts` 完全对齐。
-- ✅ **B-03 + B-04（`NoteEditor.tsx` 待办即时回显与防抖保护）已修**：点击待办先 flush 500ms 防抖内未保存草稿、按 `editVersion` 防竞态覆盖，保存成功后复位 `fieldDirty`，不再触发冗余写回。
-- ✅ **系统扫描强制重扫与噪声过滤、4 标签页设置、中文拼音全词库与统一检索、自由便签 MVP** 均已落地。
+### 2.1 已关闭问题与落地确认（截至 2026-12-12 13:22）
+- ✅ **Phase A & A' 全部修复完成**：Store 应用 COM 启动、托盘菜单与开机启动同步、`win_clip.rs` 双格式图片写入、剪贴板 5 分钟隐私暂停与 `ClipboardView`/`PickedPath`/`NotesView` `camelCase` 契约、`NoteEditor` 待办防抖同步均已验证闭环。
+- ✅ **Phase B & C 全部功能代码落地**：内联计算器（`calculator.ts`）、Quicklinks `{query}`（`quicklinks.ts`）与网页搜索兜底、Skills 速查板（`skills.rs` + `SkillsBoard.tsx`）、按天过期、颜色/时间戳动作、多词高亮与关键词徽标、`CF_HDROP` 文件复制、三槽位独立直达热键（`DirectHotkeys`）。
 
-### 2.2 现存已知 Bug
-- **无已知 P0/P1 代码 Bug**（全仓 48 项 Rust 单测 + 23 项 Vitest + TS 严格编译全绿），可直接进入 **Phase B** 功能开发。
+### 2.2 本次深度核验（12-12 13:22）新发现的 Bug 与隐患（单元测试未覆盖）
+
+| 优先级 | 编号 | 文件与精确位置 | 问题根因（代码事实） | 修复方向 |
+| :---: | :--- | :--- | :--- | :--- |
+| **P0** | **K-01** | `src-tauri/src/shell.rs:125-140, 224-265` & `main.rs:219-230` | **同线程 Mutex 死锁**：`HotkeyState::apply()` 持有 `self.current.lock()` 时直接调用 `self.sync_directs()`；只要配置了任意非空直达热键，`sync_directs()` → `reserved()` → `self.current()` 再次尝试锁 `self.current` 导致**永久死锁**。叠加 `main.rs` 后台线程执行 `run_setup`，配置直达热键后重启会卡成无窗无托盘僵尸进程；另 `main.rs:226` 主热键降级分支漏调 `sync_directs()` | 在 `apply()` 中先 `drop(current)` 释放锁再调用 `sync_directs()`；`main.rs` 主热键注册失败走 `register_fallback()` 后同样调用 `sync_directs()` |
+| **P0** | **K-02** | `src-tauri/src/win_clip.rs:124-135` | **`DROPFILES.fWide` 偏移写错**：`write_files()` 写入 `units[4] = 1` 注释为 `fWide`，但 Win32 `DROPFILES` 布局为 `pFiles(0..4)` + `pt(4..12)` + `fNC(12..16)` + `fWide(16..20)`，**`fWide` 位于 `units[8]`**；`units[4]` 实为 `pt.y`，导致 `fWide == 0`（ANSI），Explorer 会把 UTF-16 路径在 `\0` 截断成 `"C"`，真机粘贴文件必失败 | 将 `units[4] = 1` 修正为 `units[8] = 1`，并补 `DROPFILES` 字节布局单元测试（同时可校验 `read_files` 的 `fWide` 标志） |
+| **P1** | **K-03** | `src/App.tsx:1236-1241, 874-882` | **Skill 回车定位被重置**：主搜索激活 `skill` 行先 `setSkillActive(idx)` 再调用 `openSkillsView()`，而 `openSkillsView()` 内部第 878 行无条件执行 `setSkillActive(0)`，直接覆盖刚定位的索引（且 `activateRow` 依赖数组漏了 `visibleSkills`、`openSkillsView`） | `openSkillsView(initialIndex = 0)` 支持传入初始选中索引并补齐依赖数组 |
+| **P2** | **K-04** | `commands.rs:1074-1086`、`main.rs:168-185`、`Cargo.toml:40`、`package.json:17` | ① 便携模式 `restart_app` 先 `spawn` 再 `app.exit(0)` 存在单实例互斥体竞态；<br>② `setup_isolated` 的 `catch_unwind` 在 Release `panic = "abort"` 下不生效，且后台线程与 `tauri::run()` 存在 `app.manage` 竞态窗口；<br>③ `package.json` 中 `playwright-core` 误置 `dependencies`（应移入 `devDependencies`）；`commands.rs::refresh_skills` 未被前端调用 | 按优先级顺手清理：重启前释放互斥体或子进程短暂重试；收口依赖与未用 command |
 
 ---
 
@@ -65,51 +67,38 @@
 
 ---
 
-## 4. 剩余待办优先级 × 难度执行排序总表（16:23 刷新，共 15 项）
+## 4. 剩余待办优先级 × 难度执行排序总表（12-12 13:35 刷新，共 9 项）
 
-> **排序规则**：仅保留**未完成功能项**（Phase A / A' 修复已全部清零），以**优先级（P1 > P2 > P3）为主序、实现难度（低 ★☆☆ < 中 ★★☆ < 高 ★★★）为次序**。
+> **排序规则**：仅保留**未完成功能项**（Phase A / A' / B / C 已落地项移入第 7–8 节记录，Phase C' 的 K-01~K-04 已移入第 10 节），以**优先级（P0 > P1 > P2 > P3）为主序、实现难度（低 ★☆☆ < 中 ★★☆ < 高 ★★★）为次序**。
 
 | 顺位 | 优先级 | 难度 | 所属阶段 | 任务项 | 涉及模块 / 说明 |
 | :---: | :---: | :---: | :---: | :--- | :--- |
-| 1 | **P1** | ★☆☆ 低 | Phase B（搜索与快捷补齐） | **B.1 内联零延迟计算器 & 程序员换算（四则/百分比/`0x`/`0b`/10 & 13 位时间戳）** | 新增 `src/lib/calculator.ts`，接入 `App.tsx` 首行直出、回车复制 |
-| 2 | **P1** | ★☆☆ 低 | Phase B（搜索与快捷补齐） | **B.2 Quicklinks 带参模板（`gh {query}`）+ 原始路径/URL 直达 + 自定义网页搜索兜底** | `config.rs` / `search.ts` / `EntryEditor.tsx` / `App.tsx` |
-| 3 | **P1** | ★★☆ 中 | Phase B（便签扩展） | **B.3 Skills 速查便签（内嵌视图，融合 `skills_note.pyw`）**：自动扫描 `~/.agents/skills` & `~/.zcode/skills` 的 `SKILL.md`、8 大分类筛选、紧凑/详细切换、左键复制/`Ctrl+Enter` 直接粘贴调用词、右键复制 `/slash` 或打开原文件，并接入主搜索（`s ` 与全局命中） | 新增 `src-tauri/src/skills.rs` + `src/components/SkillsBoard.tsx`，零 Python 依赖 |
-| 4 | **P2** | ★☆☆ 低 | Phase C（剪贴板与搜索打磨） | **C.1 剪贴板语义动作补齐 HEX/RGB 颜色色块预览与时间戳识别 + 按天数自动过期** | `commands.rs` / `clipboard.rs` / `ClipList.tsx` / `Settings.tsx` |
-| 5 | **P2** | ★☆☆ 低 | Phase C（剪贴板与搜索打磨） | **C.2 搜索可解释性优化**：`Highlight.tsx` 支持多词/模糊高亮 + 关键词命中徽标 + 主搜索框可选轻量聚合剪贴板最近 3 条 | `Highlight.tsx` / `ResultList.tsx` / `App.tsx` |
-| 6 | **P2** | ★★☆ 中 | Phase C（剪贴板与搜索打磨） | **C.3 资源管理器文件复制支持（`CF_HDROP` 路径记录）** | `win_clip.rs` / `clipboard.rs` / `ClipList.tsx` |
-| 7 | **P2** | ★★☆ 中 | Phase C（剪贴板与搜索打磨） | **C.4 独立直达快捷键（剪贴板 / 便签 / Skills 速查可选独立热键）** | 扩展 `shell.rs::HotkeyState` 支持多热键注册 |
-| 8 | **P2** | ★★☆ 中 | Phase D（视觉、AI 与桌面浮窗） | **D.1 主题与材质系统**：明暗 + 材质（**Win11 26H2 原生 DWM 亚克力/云母** + GPU 毛玻璃 + 透明 + 纯色）+ 节日皮肤（圣诞节/万圣节/春节与丝滑氛围微动效）+ 托盘换色 | `main.rs` / `win.rs` / `config.rs` / `theme.ts` / `styles.css` / `Settings.tsx` |
-| 9 | **P2** | ★★★ 高 | Phase D（视觉、AI 与桌面浮窗） | **D.2 AI CLI 快捷直达（`agy xxxx`）**：预置 `agy` 别名、`@项目目录` 解析、`{clip}` 注入、与 Skills 速查联动（`agy 用 <skill> 帮我处理：...`）、浮窗 Markdown + 代码高亮流式抽屉与外部终端双模式 | 新增 `src-tauri/src/ai_runner.rs` + `src/components/AiDrawer.tsx`，参数数组安全执行 |
-| 10 | **P2** | ★★★ 高 | Phase D（视觉、AI 与桌面浮窗） | **D.3 统一桌面可折叠悬浮便签窗（升级复刻 `skills_note.pyw`）**：同时承载「Skills 1/2/3 列一屏速查板」与「自由便签钉桌面」，支持 Win11 圆角、拖动缩放、**双击顶栏折叠为 38px 迷你小条**、置顶、多档透明/毛玻璃与几何持久化 | Tauri 2 多窗底座，彻底替代独立 PySide6 进程 |
-| 11 | **P2** | ★★☆ 中 | Phase D（验收与交付） | **D.4 实机验收与发布交付**：150% DPI（2560×1600 + 侧边停靠区）与多屏定位、中文 IME 实测、全主题走查、NSIS 安装包（`npx tauri build --bundles nsis`）与 `README.md` | 集中真机验证与打包 |
-| 12 | **P3** | ★★☆ 中 | Phase E（按需选配与远期 AI） | **E.1 当前打开窗口快速切换（Win32 `EnumWindows`）** | 独立小模块，按需选配 |
-| 13 | **P3** | ★★☆ 中 | Phase E（按需选配与远期 AI） | **E.2 外挂式 Everything 桥接（本机有装时 `f <词>` 查全盘文件）** | 零自研索引成本，按需选配 |
-| 14 | **P3** | ★★☆ 中 | Phase E（按需选配与远期 AI） | **E.3 剪贴板多条合并粘贴 / 顺序粘贴** | 扩展 `ClipList` 多选与拼接 |
-| 15 | **P3** | ★★★ 高 | Phase E（按需选配与远期 AI） | **E.4 远期内置 AI 快答（`? <问题>` 自备 API/Ollama，凭据隔离）+ 自然语言受限动作路由 + 可选本地适配层** | 承接 `PLAN.md` §2.5，默认关闭零常驻开销 |
+| 1 | **P2** | ★★☆ 中 | Phase D（视觉、AI 与桌面浮窗） | **D.1 主题与材质系统**：明暗 + 材质（**Win11 26H2 原生 DWM 亚克力/云母** + GPU 毛玻璃 + 透明 + 纯色）+ 节日皮肤（圣诞节/万圣节/春节与丝滑氛围微动效）+ 托盘换色 | `main.rs` / `win.rs` / `config.rs` / `theme.ts` / `styles.css` / `Settings.tsx` |
+| 2 | **P2** | ★★★ 高 | Phase D（视觉、AI 与桌面浮窗） | **D.2 AI CLI 快捷直达（`agy xxxx`）**：预置 `agy` 别名、`@项目目录` 解析、`{clip}` 注入、与 Skills 速查联动（`agy 用 <skill> 帮我处理：...`）、浮窗 Markdown + 代码高亮流式抽屉与外部终端双模式 | 新增 `src-tauri/src/ai_runner.rs` + `src/components/AiDrawer.tsx`，参数数组安全执行 |
+| 3 | **P2** | ★★★ 高 | Phase D（视觉、AI 与桌面浮窗） | **D.3 统一桌面可折叠悬浮便签窗（升级复刻 `skills_note.pyw`）**：同时承载「Skills 1/2/3 列一屏速查板」与「自由便签钉桌面」，支持 Win11 圆角、拖动缩放、**双击顶栏折叠为 38px 迷你小条**、置顶、多档透明/毛玻璃与几何持久化 | Tauri 2 多窗底座，彻底替代独立 PySide6 进程 |
+| 4 | **P2** | ★★☆ 中 | Phase D（验收与交付） | **D.4 实机验收与发布交付**：150% DPI（2560×1600 + 侧边停靠区）与多屏定位、中文 IME 实测、Explorer 文件粘贴/直达热键/颜色/Skills/计算器/Quicklinks/**Phase C' 四项修复**真机验收、全主题走查、NSIS 安装包（`npx tauri build --bundles nsis`）与 `README.md` | 集中真机验证与打包 |
+| 5 | **P2** | ★★☆ 中 | Phase D（技术债） | **`setup_isolated` 的 `catch_unwind` 在 Release `panic="abort"` 下失效**：改为前置 COM/配置失败处理，或调整 panic 策略 | `main.rs` / `Cargo.toml`，与 D 组一起评估 |
+| 6 | **P3** | ★★☆ 中 | Phase E（按需选配与远期 AI） | **E.1 当前打开窗口快速切换（Win32 `EnumWindows`）** | 独立小模块，按需选配 |
+| 7 | **P3** | ★★☆ 中 | Phase E（按需选配与远期 AI） | **E.2 外挂式 Everything 桥接（本机有装时 `f <词>` 查全盘文件）** | ✅ **已实现（2026-12-15，issue #1）**：`src-tauri/src/everything.rs` + `everything_search`/`open_file` 命令；`f ` 前缀，防抖 120ms + 序号防竞态；无 `es.exe` 时静默隐藏 |
+| 8 | **P3** | ★★☆ 中 | Phase E（按需选配与远期 AI） | **E.3 剪贴板多条合并粘贴 / 顺序粘贴** | 扩展 `ClipList` 多选与拼接 |
+| 9 | **P3** | ★★★ 高 | Phase E（按需选配与远期 AI） | **E.4 远期内置 AI 快答（`? <问题>` 自备 API/Ollama，凭据隔离）+ 自然语言受限动作路由 + 可选本地适配层** | 承接 `PLAN.md` §2.5，默认关闭零常驻开销 |
 
 ---
 
-## 5. 分阶段推进路线图（基于 16:23 现状）
+## 5. 分阶段推进路线图（基于 12-12 13:35 现状）
 
 ```mermaid
 flowchart LR
-  Done["已完成基线 (16:23)\n快速启动 · 剪贴板 · 拼音搜索 · 自由便签\nRust 48/48 + Vitest 23/23 · 0 已知 Bug"] --> PB["Phase B: 计算器 · Quicklinks · Skills 速查"]
-  Done --> PC["Phase C: 剪贴板/搜索细节补齐"]
-  PB --> PD["Phase D: 主题材质 · agy 直达 · 桌面浮窗 · 交付"]
-  PC --> PD
-  PD --> PE["Phase E: 窗口切换 · Everything · 远期内置 AI"]
+  Done["已完成基线 (12-12 13:22)\nPhase A/A'/B/C 全部代码落地\nRust 60/60 + Vitest 40/40"] --> PC2["Phase C' 已完成 (12-12 13:35)\nK-01 死锁 / K-02 fWide / K-03 Skill定位 / K-04 清理\nRust 61/61 + Vitest 40/40"]
+  PC2 --> PD["Phase D: 主题材质 · agy 直达 · 桌面浮窗 · 实机交付"]
+  PD --> PE["Phase E: 窗口切换 · Everything · 多条合并 · 远期内置 AI"]
 ```
 
-### Phase B：高爽感搜索工具 + Skills 速查便签
-- **B.1 内联计算器与换算**：纯前端 `src/lib/calculator.ts`，识别算式（`128*24`）、进制（`0xff` / `0b1010`）、10/13 位时间戳，置顶单行显示结果、回车复制；
-- **B.2 Quicklinks 与智能兜底**：URL/命令入口支持 `{query}` 占位符（`gh tauri` → GitHub 搜索）；主框输入原始路径/URL 直接提供“打开”；无匹配时提供可配置搜索引擎兜底；
-- **B.3 Skills 速查便签**：新增 `src-tauri/src/skills.rs` 扫描 `~/.agents/skills/*/SKILL.md` 与 `~/.zcode/skills/*/SKILL.md`（支持自定义补充目录 + 外置 JSON 中文简述/分类覆盖表），前端在便签大类下提供 `自由便签 | Skills 速查` 切换，并接入主搜索（`s ` 前缀与全局搜索命中），左键复制/`Ctrl+Enter` 直接粘贴调用词、`Ctrl+K` 支持打开 `SKILL.md`。
-
-### Phase C：剪贴板与搜索体验补齐
-- **C.1** 剪贴板语义识别补齐 HEX/RGB 色块预览与时间戳转换；配置支持按天数自动过期（永不/7天/30天）；
-- **C.2** `Highlight.tsx` 支持多词/模糊高亮，关键词命中行展示命中徽标，主框可选轻量聚合最近 3 条剪贴板；
-- **C.3** 剪贴板支持 `CF_HDROP` 读取资源管理器复制的文件/文件夹路径列表；
-- **C.4** 扩展 `HotkeyState` 支持剪贴板/便签/Skills 独立直达热键（默认留空，设置页按需录制）。
+### Phase C'：核验 Bug 止血（✅ 2026-12-12 13:35 完成，记录见第 10 节）
+- ✅ **K-01** 修复 `shell.rs::HotkeyState::apply()` 释放 `current` 锁后再调 `sync_directs()`，并在 `main.rs` 降级分支补调 `sync_directs()`；
+- ✅ **K-02** 修复 `win_clip.rs::write_files()` `DROPFILES.fWide` 偏移（`units[4]` → `units[8]`）并补字节布局单测；
+- ✅ **K-03** 修复 `App.tsx::openSkillsView(initialIndex = 0)` 保留主搜索跳转过来的目标 Skill 索引；
+- ✅ **K-04** 收口 `restart_app` 单实例竞态、`playwright-core` 依赖分组与未用 `refresh_skills`；`setup_isolated` 的 `catch_unwind` 问题保留（见第 4 节 P2 技术债）。
 
 ### Phase D：主题材质、AI 直达（`agy xxxx`）、桌面可折叠浮窗与发布交付
 - **D.1 主题与材质系统**：基于 `[data-theme][data-skin][data-material]` 三正交维度，直接面向本机 Win11 26H2（Build 26300）启用 `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)` 原生 **Acrylic / Mica / Tabbed** + GPU 加速毛玻璃（`backdrop-filter`）+ 连续透明（50%–95%）+ 圣诞节/万圣节/春节三套节日皮肤与丝滑氛围微动效（含动效开关与可选节日日期提醒）、托盘图标同步换色；
@@ -127,13 +116,11 @@ flowchart LR
 
 ## 6. 待用户确认的剩余决策点
 
-*(注：原便签 JSON + Markdown 文件夹导出、拼音全词库、150% DPI / Win11 26H2 基线均已明确或落地，目前仅剩 5 项产品偏好待拍板)*
+*(注：便签 JSON+Markdown 导出、拼音全词库、独立直达热键等均已落地，仅剩 3 项产品偏好待拍板)*
 
 1. **主题与材质默认策略**（**推荐：默认“跟随系统浅深色 + Win11 原生亚克力/云母”，节日皮肤默认手动切换并提供“节日日期自动提醒/切换”开关**）
 2. **`agy xxxx` 默认执行方式**（**推荐：`Enter` 走浮窗 Markdown 流式抽屉、`Ctrl+Enter` 拉起外部终端，设置页可反转**）
-3. **主搜索框是否聚合剪贴板明细**（**推荐：当前已聚合“入口 + 便签 + 系统命令”，后续只需增加 `s ` / Skills 与可选最近 3 条剪贴板聚合**）
-4. **独立快捷键数量**（**推荐：主热键 `Ctrl+Alt+Space` + 可选剪贴板/便签/Skills 直达热键，后三者默认关闭按需录制**）
-5. **Phase E 选配项取舍**（窗口切换 / Everything 外挂 / 剪贴板多条合并 / 远期内置 AI `? ` 中哪些保留、哪些直接砍掉）
+3. **Phase E 选配项取舍**（窗口切换 / Everything 外挂 / 剪贴板多条合并 / 远期内置 AI `? ` 中哪些保留、哪些直接砍掉）
 
 ---
 
@@ -175,9 +162,70 @@ flowchart LR
 | C.1 按天过期 | 完成 | `retention_days` + `prune_with_age`；`retention_days_drops_old_unpinned_items_only` |
 | C.1 颜色/时间戳 | 完成 | `color_only` / `timestamp_only` → `Ctrl+K` 动作；`colours_and_timestamps_get_copy_actions` |
 | C.2 多词高亮/徽标 | 完成 | `highlightParts` + 关键词徽标；2 项单测 |
-| C.2 聚合剪贴板 | 完成 | `mergeRows({ clips })`，≥2 字符时附 50 条文本里的匹配项 |
+| C.2 聚合剪贴板 | 历史实现，已停用 | 普通启动搜索现不聚合；保留 `c ` 进入剪贴板搜索 |
 | C.3 CF_HDROP | 完成 | `read_files` / `write_files` / `reveal_clip_files`；3 项单测（去重、路径形状、保留期） |
 | C.4 独立热键 | 完成（2026-12-12） | `DirectHotkeys`（history/notes/skills 三槽位，默认关）+ `HotkeyState::sync_directs`；直达键与托盘共用 `open_view`；设置页新增区块；单元/前端测试全绿，真机未验收 |
 | D 组（主题材质、`agy` 直达、桌面浮窗、交付） | 未做 | — |
 
 合计：`cargo test` 58 项、`vitest` 36 项、`npm run build` 通过。实机验收清单：Explorer 复制文件 → 剪贴板出现文件行 → 回车粘贴到另一个文件夹；颜色行 `Ctrl+K`；`s ` 技能；`128*24` 计算器；`gh tauri` 快捷链接。
+
+---
+
+## 9. 深度核验记录（2026-12-12 13:22）
+
+- **实测基线**：`cargo test` **60 passed, 0 failed** · `vitest` **40 passed, 0 failed**（8 文件）· `npm run build` 通过（60 模块）；Serde `camelCase`、47 个 IPC 与 11 个 `launcher://` 事件双端审计全部对齐，全仓 0 个 NUL 字节。
+- **新发现真机阻断问题（已纳入 Phase C'，真机验收前必修）**：
+  - **K-01（P0 · 死锁）**：`shell.rs:125-140, 224-265` `apply()` 持有 `self.current.lock()` 时调 `sync_directs()` → `reserved()` → `self.current()` 重入同一非重入 `Mutex` 造成永久死锁（配置任一直达热键后重启/改主热键即触发；且 `main.rs:226` 降级分支漏调 `sync_directs()`）。
+  - **K-02（P0 · 文件粘贴失效）**：`win_clip.rs:124-135` `write_files()` 把 `DROPFILES.fWide` 误写到 `units[4]`（`pt.y`），实际应为 `units[8]`（字节偏移 16），导致 Explorer 按 ANSI 解析 UTF-16 路径而截断失败。
+  - **K-03（P1 · 交互定位重置）**：`App.tsx:1236-1241, 874-882` 主搜索激活 Skill 行先 `setSkillActive(idx)` 后 `openSkillsView()`，被后者内部的 `setSkillActive(0)` 覆盖。
+  - **K-04（P2 · 工程清理）**：`commands.rs:1074-1086` `restart_app` 单实例互斥体竞态；`main.rs:168-185` `catch_unwind` 与 Release `panic = "abort"` 冲突；`package.json:17` `playwright-core` 应移入 `devDependencies`；`commands.rs::refresh_skills` 未被前端调用。
+
+---
+
+## 10. Phase C' 修复记录（2026-12-12 13:35）
+
+4 项核验 Bug 逐条只读复核全部成立后修复：`cargo test` **61 passed, 0 failed**（新增 1 项 DROPFILES 布局单测）· `vitest` **40 passed, 0 failed** · `npm run build` 通过（60 模块，`440.42 kB`）· `cargo check --release` 通过（覆盖 `panic = "abort"` 配置）。
+
+| 编号 | 状态 | 修复内容 | 位置 |
+| :--- | :--- | :--- | :--- |
+| **K-01** | ✅ 已修 | 成功分支在 `*current = Some(next)` 之后 `drop(current)` 释放锁，再调 `sync_directs()`（`sync_directs → reserved → current()` 才不会再重入同一 `Mutex`）；`main.rs` 主热键注册失败走 `register_fallback()` 后补调 `sync_directs()`，直达热键不再随主键失败一起失效 | `src-tauri/src/shell.rs`、`src-tauri/src/main.rs` |
+| **K-02** | ✅ 已修 | `write_files()` 的载荷构造抽成纯函数 `dropfiles_bytes()`，`fWide` 改写到 `units[8]`（字节偏移 16），`units[4]` 归还 `pt.y`；新增 `dropfiles_header_marks_the_path_list_wide` 断言 `fWide == 1`、`pt` 全 0、`fNC == 0`、路径可原样还原 | `src-tauri/src/win_clip.rs` |
+| **K-03** | ✅ 已修 | `openSkillsView(initialIndex = 0)` 接受初始索引，`activateRow` 直接把目标 Skill 索引传进去（不再先 `setSkillActive` 再被覆盖）；`activateRow` 依赖数组补 `openSkillsView`、`visibleSkills`。`onOpenSkills(() => openSkillsView())` 保留箭头包装，避免 Tauri 事件对象被当成索引 | `src/App.tsx` |
+| **K-04** | ✅ 部分已修 | ① `restart_app` 在 `spawn` 之前先 `release()` 单实例互斥体（新增 `InstanceGuard` 挂进 `app.manage`），消除新进程抢先失败退出的竞态；<br>② `playwright-core` 移入 `devDependencies`（全仓无引用，属截图验证遗留）；<br>③ 删除未被前端调用的 `commands::refresh_skills` 及其 handler 注册（前端走 `skills_view(force)`）；<br>④ **`setup_isolated` 的 `catch_unwind` 问题保留未改**：`Cargo.toml` 的 `panic = "abort"` 确实让 `catch_unwind` 在 Release 下失效，改造需调整 panic 策略或前置 COM 失败处理，风险面大于收益，留待 Phase D 评估 | `src-tauri/src/commands.rs`、`src-tauri/src/main.rs`、`package.json` |
+
+**仍未验证（需真机）**：K-02 的实际 Explorer 粘贴（复制文件 → 另一个文件夹 `Ctrl+V`）；K-01 配置直达热键后重启/改主键不再卡死；K-04 便携模式「重启应用」；K-03 主搜索对 Skill 回车后选中项保持。这 4 项建议并入 D.4 实机验收清单。
+
+## 11. 代码评审修复（2026-12-12）
+
+- **现行交互**：普通启动搜索不聚合便签、剪贴板历史或 Skills；保留 `n ` / `c ` / `s `。`s <词>` 回车按文件路径定位，技能页按用途分为两列，卡片可复制、打开 `SKILL.md`，双击仍粘贴。保留图钉和便签鼠标入口，不启动 Phase D.1–D.3。
+- **分类文件**：`skills-layout.json` 与 `launcher.json` 同目录，无需迁移；首次点「编辑分类」才创建，模板只填现有技能的分类 ID，不改源 `SKILL.md`，无效分类归入「其他」。浅深色配色分别由 CSS 变量控制。
+- **原生与交互边界**：窗口按目标屏工作区限宽限高，切页留在当前屏并丢弃旧代次请求；便携重启启动失败时保留旧进程、单实例保护及热键；文件复制回写 CF_HDROP，并附路径文本；读取支持 ANSI / UTF-16LE。动作菜单先消费 Esc，便签「编辑」进入编辑器。
+- **自动验证**：Rust 71 项、Vitest 42 项均通过；`npm run build`、`cargo check --release --manifest-path src-tauri/Cargo.toml` 与 `git diff --check` 通过。当前注册 48 个 IPC 命令。
+- **待真机复验**：混合 DPI 外接屏、任务栏侧停靠、快速隐显、Explorer 与纯文本编辑器间文件复制粘贴、便携重启及热键交接、WebView2 上的 Esc 层级与深色呈现。
+
+## 12. 2026-12-15 至 12-18 进展快照
+
+> 状态时间：2026-12-18 11:20（未启动 GUI，未做真机验收）。第 1 节为 12-12 快照，新增/变更以本节为准。优化过程的逐阶段记录见 `docs/optimization-roadmap-2026-12-17.md`。
+
+### 12.1 功能与交互变更
+
+| 项 | 状态 | 落地位置与说明 |
+| :--- | :--- | :--- |
+| 文字转二维码 | ✅ 实现（12-15），待真机 | `docs/qr-code-design.md`：后端 Rust `qrcode` 0.15 生成矩阵（M 容量不足降 L、4 模块静区、PNG），`src-tauri/src/qr.rs` 8 项单测；5 个 IPC `build_qr` / `build_note_qr` / `copy_qr_image` / `copy_qr_text` / `save_qr_png`（原生另存对话框，路径不下发前端）；`QrView.tsx` 左右分栏（260px 白底单 `<path>` SVG + 原文/元信息/内联反馈）；入口：`qr <文本>` 前缀、`Ctrl+K` 动作菜单、剪贴板/便签行内图标按钮、Overlay 页脚；复制图片/文本走后端并 `mark_own_write`，不写入剪贴板历史 |
+| 去顶栏页签、改输入调用 | ✅ 实现（12-15～16） | 剪贴板/便签/技能/二维码均不设顶栏页签；顶栏只留 设置/钉住/主题 三个图标，「管理入口」移入设置面板；`Esc` 先回启动视图、再按才隐藏；前缀 `c ` / `n ` / `s ` / `qr ` / `f ` |
+| Everything 桥接（E.2） | ✅ 实现（12-15），12-18 补豁免与性能 | `docs/everything-bridge.md`：`f <词>` 调 `es.exe`（路径探测缓存、1s 超时、`async + spawn_blocking` 离开主线程、200ms 防抖 + 序号防竞态）；`DEFAULT_EXEMPT` + 设置项 `everythingExempt` 覆盖，先过滤再截 8 条；区分等待/无结果/未安装/失败；`open_file` 打开结果 |
+| 启动页 2×5 置顶常用区 | ✅ 实现（12-17） | `QuickDock.tsx` + `src/lib/dock.ts`：只放置顶入口、按使用次数排序、最多 10 格；`Alt+1`～`Alt+9`、`Alt+0` 启动对应格；空位保留占位，悬停右上角 `×` 取消置顶；搜索视图高度 `SEARCH_HEIGHT = 515`；空查询时下方列表不再重复置顶项 |
+| Skills 速查板重做 | ✅ 实现（12-14～15） | `skill_layout.rs` + `skill_catalog.json`（47 条内置分类表）+ 用户 `skills-layout.json` 三层合并，两列按用途分组；行操作只留「复制」「打开」，双击仍粘贴；`s <词>` 回车定位到目标技能 |
+| 优化路线阶段一～三 | ✅ 完成（12-17～18） | 见 `docs/optimization-roadmap-2026-12-17.md`「执行记录」1–3：P0 正确性、P1 性能、P1 搜索与交互（含 `f ` 状态、快捷链接最长词组、dock 键盘操作） |
+| 优化路线阶段四（存储） | ✅ 完成（12-18），待真机 | `paths.rs` 接入 `main.rs` / `commands.rs`（常规路径不变，便携设置不再写宿主 AppData，`DataInfo` 增 `dataDir`）；`storage.rs` 原子写入/损坏备份接入配置、便签、剪贴板与 sidecar 设置；`config/history.rs` 补齐 `ConfigBackups` 与 `Store::restore`（`expectedRevision` 版本核对、候选先校验、提交调用方检查过的候选，损坏文件恢复/重置分别留档）；注册 `list_config_backups` / `restore_config_backup` IPC 并与 `save_config` 同样同步热键/直达键/便签目录/剪贴板菜单；便签 Markdown 镜像保留冲突文件并通过 `NotesView.markdownWarning` 提示；设置「数据」页等待 `data_info` 后显示真实配置/数据位置 |
+| 优化路线阶段五（维护重构） | ✅ 完成（12-18），待真机 | `commands.rs` 拆为门面 + `commands/` 8 个子模块（`pub use` 保持 62 个 IPC 路径与签名不变）；`App.tsx` 抽出 `TopBar`/`SearchBanners`/`SearchBody`/`StatusBar`/`ActionMenu`、`launcherSearch.ts`/`searchRows.ts`、`launcherKeys.ts`、`windowEvents.ts`/`feedback.ts`（2366 → 1712 行）；补 5 项前端内联单测 |
+| 阶段六（可选扩展） | 未开始 | 主题材质/桌面浮窗/AI 直达仍按第 11 节口径先确定需求后再做 |
+
+### 12.2 验证状态（2026-12-18 12:15）
+
+- `cargo test`：**123 passed, 0 failed, 1 ignored**。
+- `cargo check --release`：通过（仅 3 个既有 test 专用 helper 的 `dead_code` 警告）。
+- `npm test`（`vitest run`）：**99 passed, 0 failed**（22 文件）。
+- `npm run build`（`tsc --noEmit && vite build`）：通过（80 modules，JS 476.54 kB / CSS 25.91 kB）。
+- `git diff --check`：通过。
+- 真机验收未做：便携实例隔离、配置备份列表/恢复与热键交接、便签 Markdown 冲突提示、混合 DPI/多屏、中文 IME、热键冲突、二维码实扫与另存对话框、Everything 实机。

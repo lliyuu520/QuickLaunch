@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { NoteColor, NoteDraft, NoteItem } from "../lib/types";
-import { cx } from "../lib/dom";
+import { cx, isComposing } from "../lib/dom";
 import { errorText } from "../lib/errors";
 import { NOTE_COLORS, NOTE_COLOR_LABEL, hasSnippets, noteLines } from "../lib/notes";
 import { BackButton } from "./BackButton";
@@ -149,7 +149,14 @@ export function NoteEditor({ note, onSave, onCancel, onCopy, onPaste, onDelete, 
   };
 
   return (
-    <div className="settings note-editor" onKeyDown={(e) => e.stopPropagation()}>
+    <div className="settings note-editor" onKeyDown={(event) => {
+      event.stopPropagation();
+      if (event.key !== "Escape" || isComposing(event)) return;
+      event.preventDefault();
+      if (confirmDelete) setConfirmDelete(false);
+      // Keep the editor mounted until the pending auto-save has finished.
+      else if (!fieldDirty.current) onCancel();
+    }}>
       <header className="editor-head">
         <div className="head-title">
           <BackButton onBack={onCancel} />

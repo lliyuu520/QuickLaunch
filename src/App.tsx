@@ -1,62 +1,87 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { api } from "./lib/api";
-import { cx, isComposing } from "./lib/dom";
-import {
-  bootTiming,
-  onAutostartChanged,
-  onClipboardChanged,
-  onHidden,
-  onEntriesImported,
-  onHotkeyChanged,
-  onHotkeyWarning,
-  onNotesChanged,
-  onOpenHistory,
-  onOpenNotes,
-  onOpenSkills,
-  onShown,
-} from "./lib/events";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { api, ConfigReceipts } from "./lib/api";
+import { bootTiming, onClipboardChanged, onNotesChanged } from "./lib/events";
 import { useComposing } from "./lib/ime";
+import { useTransientFeedback } from "./lib/feedback";
+import {
+  useAutostartChanged,
+  useBlurGuard,
+  useConfigChanged,
+  useEntriesImported,
+  useEscapeToHide,
+  useHotkeyWarningEvent,
+  useOpenViewEvents,
+  usePointerInteraction,
+  useShowHideEvents,
+  useViewHeight,
+} from "./lib/windowEvents";
 import { useSystemTheme } from "./lib/theme";
-import { search } from "./lib/search";
+import { useFileSearch, visibleFileWord } from "./lib/fileSearch";
+import { useEntryIcons } from "./lib/entryIcons";
+import { useClipboardCurrent, useClipMedia } from "./lib/clipMedia";
 import type {
+  ActionItem,
   ClipItem,
   ClipboardAction,
   ClipboardSettings,
+  AppSettingsView,
+  DataInfo,
   EntryActionId,
   EntryKind,
+  Feedback,
+  FileHit,
+  FolderOpener,
   LauncherConfig,
   LauncherEntry,
   NoteDraft,
   NoteItem,
+  NotesView,
+  RestoreConfigBackup,
   SearchFallback,
-  ShowMode,
   SkillItem,
   SkillsView,
   SystemCommandId,
+  View,
 } from "./lib/types";
-import { cleanText, filterClips, type ClipFilter } from "./lib/clips";
+import { cleanText, clipPreview, EMPTY_CLIP_SNAPSHOT, filterClips, latestClipSnapshot, type ClipFilter } from "./lib/clips";
 import { filterNotes, noteTitle } from "./lib/notes";
-import { mergeRows, rowDomId, type ListRow, type SystemCommand } from "./lib/commands";
+import { rowDomId, type ListRow, type SystemCommand } from "./lib/commands";
 import { calculate, type CalcResult } from "./lib/calculator";
 import { resolveQuicklink } from "./lib/quicklinks";
+import { canBuildQr } from "./lib/qrSvg";
 import { errorText } from "./lib/errors";
-import { SkillsBoard, filterSkills, type SkillGroupId } from "./components/SkillsBoard";
+import { SkillsBoard } from "./components/SkillsBoard";
+import {
+  DEFAULT_SKILL_GROUP,
+  defaultSkillGroup,
+  selectedSkillIndex,
+  visibleSkillGroup,
+  visibleSkillItems,
+} from "./lib/skills";
 import { EntryEditor } from "./components/EntryEditor";
 import { ClipList } from "./components/ClipList";
 import { NoteList } from "./components/NoteList";
 import { NoteEditor } from "./components/NoteEditor";
 import { Overlay, type OverlayState } from "./components/Overlay";
-import { ResultList } from "./components/ResultList";
 import { Settings, type SettingsTab } from "./components/Settings";
 import { ManageEntries } from "./components/ManageEntries";
+import { TopBar } from "./components/TopBar";
+import { SearchBanners } from "./components/SearchBanners";
+import { SearchBody } from "./components/SearchBody";
+import { StatusBar } from "./components/StatusBar";
+import { ActionMenu } from "./components/ActionMenu";
+import { dockEntries as dockEntriesOf } from "./lib/dock";
+import { FILE_PREFIX, QR_PREFIX, matchPrefix } from "./lib/launcherSearch";
+import { buildLauncherRows } from "./lib/searchRows";
+import {
+  handleActionMenuKey,
+  handleClipKeyDown,
+  handleLauncherKeyDown,
+  handleNoteKeyDown,
+  handleSkillKeyDown,
+} from "./lib/launcherKeys";
 
-/** How long after a click the window still counts as "interacting". */
-const INTERACTION_TAIL_MS = 500;
-const RESULT_PAGE_STEP = 7; // Approximate visible rows in the 420px window.
 const EMPTY_ENTRIES: LauncherEntry[] = [];
-
-/** The three list views; Tab cycles through them. */
-export type View = "search" | "history" | "notes" | "skills";
 
 type Panel =
   | { type: "none" }
@@ -69,76 +94,10 @@ type Panel =
     }
   | { type: "note"; note: NoteItem | null };
 
-interface Feedback {
-  kind: "error" | "info";
-  text: string;
-}
-
-/** One action offered for the selected row kill this window. */
-interface ActionItem {
-  id: string;
-  label: string;
-  hint?: string;
-  danger?: boolean;
-  run: () => void | Promise<void>;
-}
-
-const FILTER_ORDER: ClipFilter[] = ["all", "text", "image", "pinned"];
-
-/** How often the history is re-read while it is on screen. The backend also
- * pushes an event on every change; the timer covers the "current" flag. */
-const CLIP_POLL_MS = 2000;
-
-/** Prefixes typed in the search box: "n " captures a note, "c " searches
- * the clipboard history. */
-const NOTE_PREFIX = /^n\s(.*)$/s;
-const SKILL_PREFIX = /^s\s(.*)$/s;
-const CLIP_PREFIX = /^c\s(.*)$/s;
-
-/** True when both image maps hold the same ids and data. */
-function hasSameKeys(a: Record<string, string>, b: Record<string, string>): boolean {
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
-}
-
-/** Splits "s <text>" / "n <text>" / "c <text>" off the query. The skill prefix
- * is checked before the clipboard one because both start with "s". */
-function matchPrefix(query: string): { kind: "note" | "skill" | "clip"; text: string } | null {
-  for (const [kind, pattern] of [
-    ["note", NOTE_PREFIX],
-    ["skill", SKILL_PREFIX],
-    ["clip", CLIP_PREFIX],
-  ] as const) {
-    const match = pattern.exec(query);
-    if (match) return { kind, text: match[1] };
-  }
-  return null;
-}
-
-/** A pasted web address, opened directly instead of searched for. */
-export function isWebUrl(text: string): boolean {
-  return new RegExp("^https?://[^\s]+\\.\S+$", "i").test(text.trim());
-}
-
-/** An existing local file or folder path. The frontend cannot stat files, so
- * the backend checks; this only recognises the shape. */
-export function isLocalPath(text: string): boolean {
-  const value = text.trim().replace(/^"|"$/g, "");
-  if (/\s/.test(value)) return false;
-  return new RegExp("^[A-Za-z]:" + "\\" + "[\\\\/]").test(value) || value.startsWith("\\\\");
-}
-
-/** Where the window shows each view. */
-function showModeView(mode: ShowMode): View {
-  if (mode === "history" || mode === "notes" || mode === "skills") return mode;
-  return "search";
-}
-
 export function App() {
   const [config, setConfig] = useState<LauncherConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [icons, setIcons] = useState<Record<string, string | null>>({});
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [panel, setPanel] = useState<Panel>({ type: "none" });
@@ -146,6 +105,13 @@ export function App() {
   // A config file that cannot be read must not be silently replaced; editing is
   // blocked until the user explicitly starts over.
   const [startFresh, setStartFresh] = useState(false);
+  const [configReceipts] = useState(() => new ConfigReceipts(({ config: next, error, warnings: notices }) => {
+    setConfig(next);
+    setConfigError(error);
+    setWarnings(notices);
+    setStartFresh(false);
+  }));
+  const restoringConfig = useRef(false);
   // A configured hotkey that could not be registered must be visible, not
   // silently ignored.
   const [hotkeyWarning, setHotkeyWarning] = useState<string | null>(null);
@@ -153,14 +119,24 @@ export function App() {
   // The clipboard and the notes are built-in rows; each view opens from its
   // row, the tray, its prefix or the default-view setting.
   const [view, setView] = useState<View>("search");
-  const [clips, setClips] = useState<ClipItem[]>([]);
-  const [clipImages, setClipImages] = useState<Record<string, string>>({});
+  const [showGeneration, setShowGeneration] = useState<number | null>(null);
+  const [{ items: clips }, setClips] = useReducer(latestClipSnapshot, EMPTY_CLIP_SNAPSHOT);
+  const clipViewRequest = useRef(0);
+  const privacyRequest = useRef(0);
   const [clipFilter, setClipFilter] = useState<ClipFilter>("all");
-  const [clipCurrent, setClipCurrent] = useState(false);
   const [clipFeedback, setClipFeedback] = useState<Feedback | null>(null);
-  const [clipActive, setClipActive] = useState(0);
-  const [clipboardPath, setClipboardPath] = useState("");
   const [clipboardBroken, setClipboardBroken] = useState(false);
+  const [clipboardPath, setClipboardPath] = useState("");
+  const [clipActive, setClipActiveState] = useState(0);
+  const clipActiveRef = useRef(0);
+  clipActiveRef.current = clipActive;
+  /** The hover handler for the history rows: stable, so memoised rows do not
+   * re-render on every mouse move. */
+  const hoverClip = useCallback((index: number) => {
+    // Hover fires while the wheel moves; skip the state write when the row
+    // under the cursor is still the active one.
+    if (index !== clipActiveRef.current) setClipActiveState(index);
+  }, []);
   // Seconds left of the user's "pause recording" (0: recording normally).
   const [privacyPause, setPrivacyPause] = useState(0);
   const [clipActions, setClipActions] = useState<ClipboardAction[]>([]);
@@ -168,33 +144,50 @@ export function App() {
   const [noteActive, setNoteActive] = useState(0);
   const [notesPath, setNotesPath] = useState("");
   const [notesBroken, setNotesBroken] = useState(false);
+  const [markdownReport, setMarkdownReport] = useState<Pick<NotesView, "markdownDir" | "markdownWarning"> | null>(null);
+  const markdownReadId = useRef(0);
   // Skills cheat sheet ("Skills 速查"): read from SKILL.md files on demand.
   const [skillsView, setSkillsView] = useState<SkillsView | null>(null);
   const [skillsLoading, setSkillsLoading] = useState(false);
-  const [skillGroup, setSkillGroup] = useState<SkillGroupId>("all");
-  const [skillActive, setSkillActive] = useState(0);
+  const [skillGroup, setSkillGroup] = useState<string | null>(DEFAULT_SKILL_GROUP);
+  const [showPassiveSkills, setShowPassiveSkills] = useState(false);
+  const [skillPath, setSkillPath] = useState<string | null>(null);
+  const skillReadId = useRef(0);
+  /** Pinned: losing focus no longer hides the window. */
+  const [pinned, setPinned] = useState(false);
   // Web-search fallback (off unless the user turns it on in settings).
   const [fallback, setFallback] = useState<SearchFallback | null>(null);
+  // Folder opener (system association or Arke) plus whether Arke is installed.
+  const [appSettings, setAppSettings] = useState<AppSettingsView | null>(null);
   // Ctrl+K / "→" action menu over the selected row.
   const [actionMenu, setActionMenu] = useState<{ items: ActionItem[]; index: number } | null>(null);
   const [overlay, setOverlay] = useState<OverlayState | null>(null);
+  useLayoutEffect(() => {
+    setOverlay((current) => {
+      if (current?.kind !== "clip") return current;
+      const item = clips.find((clip) => clip.id === current.item.id);
+      return item === current.item ? current : item ? { kind: "clip", item } : null;
+    });
+  }, [clips]);
   const [busy, setBusy] = useState(false);
   // Portable layout from the backend ("数据" tab); null until loaded.
-  const [dataInfo, setDataInfo] = useState<{
-    portable: boolean;
-    portableWarning: boolean;
-    configDir: string;
-    portableDir: string;
-  } | null>(null);
+  const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
   const [restarting, setRestarting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const { composing, composingRef } = useComposing();
   useSystemTheme();
+  usePointerInteraction();
 
   const entries = config?.entries ?? EMPTY_ENTRIES;
+  const icons = useEntryIcons(entries);
+  // The dock's two rows hold the pinned programs, most used first; anything
+  // past the tenth slot stays in the list below.
+  const docked = useMemo(() => dockEntriesOf(entries), [entries]);
   const panelOpen = panel.type !== "none";
   const editable = !configError || startFresh;
   const historyOpen = view === "history" && panel.type === "none";
+  const clipCurrent = useClipboardCurrent(historyOpen ? clips[0]?.id : undefined);
+  const media = useClipMedia(clips, overlay?.kind === "clip" ? overlay.item : undefined);
   const notesOpen = view === "notes" && panel.type === "none";
   const skillsOpen = view === "skills" && panel.type === "none";
   const prefix = useMemo(() => matchPrefix(query), [query]);
@@ -206,52 +199,49 @@ export function App() {
   // The calculator sees the raw text: "50%" or "0xff" must get it before
   // any prefix or URL is considered.
   const calc = useMemo(() => calculate(query), [query]);
-  const quicklink = useMemo(
-    () => (noteMode || skillMode || prefix ? null : resolveQuicklink(entries, query)),
-    [entries, query, noteMode, skillMode, prefix],
+  // "qr <text>" is a one-line command, not a prefix that changes the search:
+  // the row below offers the QR overlay and everything else still searches.
+  const qrText = useMemo(() => {
+    const match = QR_PREFIX.exec(query);
+    const text = match?.[1].trim() ?? "";
+    return text ? text : null;
+  }, [query]);
+  const fileQuery = useMemo(() => {
+    const match = FILE_PREFIX.exec(query);
+    const word = match?.[1]?.trim() ?? "";
+    return word || null;
+  }, [query]);
+  const visibleWord = visibleFileWord(
+    fileQuery, view, showGeneration, panelOpen || overlay !== null || actionMenu !== null || !config || !editable,
   );
-  const rows = useMemo(() => {
-    if (noteMode) {
-      return mergeRows(
-        { entries: [], notes, allNotes: true },
-        prefix ? prefix.text : "",
-      ).map((r) => r.row);
-    }
-    if (skillMode) {
-      return mergeRows(
-        { entries: [], skills: skillsView?.skills ?? [], allSkills: true },
-        prefix ? prefix.text : "",
-      ).map((r) => r.row);
-    }
-    const link = quicklink
-      ? { label: `在「${quicklink.entry.name}」里搜索：${quicklink.query}`, target: quicklink.target }
-      : null;
-    const matched = mergeRows(
-      {
-        entries: search(entries, searchText),
+  const [fileState, invalidateFileSearch] = useFileSearch(visibleWord, api.everythingSearch);
+  const fileHits = fileState?.status === "success" ? fileState.hits : null;
+  const fileActionsBlocked = fileQuery !== null && fileHits === null;
+  const quicklink = useMemo(
+    () => (noteMode || skillMode || prefix || qrText || fileQuery ? null : resolveQuicklink(entries, query)),
+    [entries, query, noteMode, skillMode, prefix, qrText, fileQuery],
+  );
+  const rows = useMemo(
+    () =>
+      buildLauncherRows({
+        noteMode,
+        skillMode,
+        prefix,
         notes,
         skills: skillsView?.skills ?? [],
-        // Text copies only, at most a handful, and only once the query is
-        // specific enough (two characters) to be about content.
-        clips:
-          searchText.trim().length >= 2
-            ? clips
-                .filter((item) => item.kind === "text" && !item.files)
-                .slice(0, 50)
-                .map((item) => ({ id: item.id, preview: (item.text ?? "").slice(0, 160), source: item.source }))
-            : [],
+        searchText,
+        fileActionsBlocked,
+        quicklink,
+        entries,
+        docked,
         calc,
-        quicklink: link,
-      },
-      searchText,
-    );
-    // Nothing to show and a fallback is configured: offer a web search.
-    const real = matched.filter((r) => r.row.type !== "command" && r.row.type !== "system");
-    if (real.length === 0 && fallback?.enabled && searchText.trim()) {
-      matched.push({ row: { type: "search", query: searchText }, score: 0.05, keywordIndex: 0 });
-    }
-    return matched.map((r) => r.row);
-  }, [entries, notes, skillsView, clips, searchText, noteMode, skillMode, prefix, calc, quicklink, fallback]);
+        qrText,
+        fileHits,
+        fallback,
+      }),
+    [entries, docked, notes, skillsView, searchText, noteMode, skillMode, prefix, calc, quicklink, qrText, fileActionsBlocked, fileHits, fallback],
+  );
+
   const filteredClips = useMemo(
     () => filterClips(clips, clipFilter, historyOpen ? query : ""),
     [clips, clipFilter, query, historyOpen],
@@ -262,43 +252,86 @@ export function App() {
   );
   // Notes shown while browsing ("n " or the 便签 row) follow the active list.
   const visibleNotes = filteredNotes;
+  const currentSkillGroup = visibleSkillGroup(skillsView, skillGroup);
   const visibleSkills = useMemo(
-    () => filterSkills(skillsView, skillGroup, skillsOpen ? query : prefix?.kind === "skill" ? prefix.text : ""),
-    [skillsView, skillGroup, skillsOpen, query, prefix],
+    () => visibleSkillItems(skillsView, currentSkillGroup, query, showPassiveSkills),
+    [skillsView, currentSkillGroup, query, showPassiveSkills],
   );
+  const skillActive = selectedSkillIndex(visibleSkills, skillPath);
 
   // ----- bootstrap -------------------------------------------------------
-  const refresh = useCallback(async () => {
-    const result = await api.loadConfig();
-    setConfig(result.config);
-    setConfigError(result.error);
-    setWarnings(result.warnings);
-    api.loadIcons().then((list) => {
-      setIcons(Object.fromEntries(list.map((item) => [item.id, item.icon])));
-    });
-  }, []);
+  const refresh = useCallback(() => configReceipts.read(api.loadConfig), [configReceipts]);
 
-  const readNotes = useCallback(async () => {
+  const restoreBackup = useCallback(async (request: RestoreConfigBackup) => {
+    // Also guard a second settings session opened before an earlier restore replied.
+    if (restoringConfig.current) throw new Error("已有配置恢复操作正在进行，请稍后重试。");
+    restoringConfig.current = true;
+    try {
+      configReceipts.commit(await api.restoreConfigBackup(request));
+    } finally {
+      restoringConfig.current = false;
+    }
+  }, [configReceipts]);
+
+  /** "备份后重新开始" on the broken-config banner. */
+  const resetConfig = useCallback(() => {
+    void api
+      .resetConfig()
+      .then((fresh) => {
+        if (configReceipts.commit(fresh)) setStartFresh(true);
+        setFeedback({ kind: "info", text: "原配置已备份，可以重新添加入口了" });
+      })
+      .catch((e) => setFeedback({ kind: "error", text: String(e) }));
+  }, [configReceipts]);
+
+  const commitConfig = useCallback(
+    (next: LauncherConfig) => {
+      configReceipts.commit(next);
+    },
+    [configReceipts],
+  );
+
+  const readNotes = useCallback(async (settingsDir?: string) => {
+    const request = ++markdownReadId.current;
     try {
       const view = await api.notesView();
-      setNotes(view.notes);
-      setNotesPath(view.path);
-      setNotesBroken(view.broken);
-    } catch {
-      // The file may be locked for a moment; the next read retries.
+      // Reading the export status must not replace the live note list.
+      if (settingsDir === undefined) {
+        setNotes(view.notes);
+        setNotesPath(view.path);
+        setNotesBroken(view.broken);
+      }
+      if (request === markdownReadId.current) {
+        setMarkdownReport({ markdownDir: view.markdownDir, markdownWarning: view.markdownWarning });
+      }
+    } catch (error) {
+      if (settingsDir !== undefined && request === markdownReadId.current) {
+        setMarkdownReport({ markdownDir: settingsDir, markdownWarning: `无法读取 Markdown 同步状态：${errorText(error)}` });
+      }
     }
   }, []);
 
   const readSkills = useCallback(async (force = false) => {
+    const request = ++skillReadId.current;
     setSkillsLoading(true);
     try {
-      setSkillsView(await api.skillsView(force));
+      const next = await api.skillsView(force);
+      if (request === skillReadId.current) {
+        setSkillsView(next);
+        setSkillGroup((current) =>
+          current === DEFAULT_SKILL_GROUP ? defaultSkillGroup(next) : visibleSkillGroup(next, current),
+        );
+        setSkillPath((current) => next.skills.some((item) => item.path === current) ? current : null);
+      }
     } catch {
       // A missing folder or a locked file: the sheet shows what it has.
     } finally {
-      setSkillsLoading(false);
+      if (request === skillReadId.current) setSkillsLoading(false);
     }
   }, []);
+
+  useTransientFeedback(feedback, setFeedback);
+  useTransientFeedback(clipFeedback, setClipFeedback);
 
   useEffect(() => {
     void refresh();
@@ -311,6 +344,7 @@ export function App() {
       .searchFallback()
       .then((view) => setFallback(view.settings))
       .catch(() => undefined);
+    api.appSettings().then(setAppSettings).catch(() => undefined);
     api.dataInfo().then(setDataInfo).catch(() => undefined);
     api
       .hotkeyStatus()
@@ -324,68 +358,41 @@ export function App() {
       })
       .catch(() => undefined);
     bootTiming();
-  }, [refresh, readNotes]);
+  }, [refresh, readNotes, readSkills]);
 
   // The backend imports Start Menu / desktop / Store apps in the background on
   // startup; reload once it is done so results appear without a manual scan.
-  useEffect(() => {
-    const dispose = onEntriesImported(() => {
-      void refresh();
-    });
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, [refresh]);
-
-  useEffect(() => {
-    const dispose = onHotkeyWarning((message) => {
-      if (message) setHotkeyWarning(message);
-    });
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, []);
+  useEntriesImported(refresh);
+  useViewHeight(view, showGeneration);
+  useHotkeyWarningEvent(setHotkeyWarning);
 
   // ----- clipboard history ------------------------------------------------
-  // `withImages` is only true for the history view: loading PNGs while the
-  // user is only searching would waste time on the hot path. `withCurrent`
-  // compares against the clipboard itself and is only worth it when the
-  // window is about to show the history.
-  const readClips = useCallback(async (withImages: boolean, withCurrent: boolean) => {
+  const readClips = useCallback(async () => {
+    const request = ++clipViewRequest.current;
+    const privacy = privacyRequest.current;
     try {
-      const result = await api.clipboardView(withImages, withCurrent);
-      setConfig((c) => (c ? { ...c, clipboard: result.settings } : c));
-      setClips(result.items);
-      setClipCurrent(result.current);
+      const result = await api.clipboardView(false, false);
+      setClips({ revision: result.revision, items: result.items });
+      if (request !== clipViewRequest.current) return;
       setClipboardPath(result.path);
       setClipboardBroken(result.broken);
-      setPrivacyPause(result.privacyRemaining);
-      setClipImages((previous) =>
-        withImages && !hasSameKeys(previous, result.images) ? result.images : previous,
-      );
-    } catch {
-      // The history file may be locked for a moment; the next poll retries.
+      if (privacy === privacyRequest.current) setPrivacyPause(result.privacyRemaining);
+    } catch (error) {
+      setClipFeedback({ kind: "error", text: errorText(error) });
     }
-  }, []);
+  }, [setClips]);
 
-  // The backend pushes the new list after every capture; the timer only needs
-  // to run while the history is visible (it keeps the "current" flag fresh).
   useEffect(() => {
-    // Once on mount as well: the window may already be visible with the
-    // history as its start view before any `shown` event is listened to.
-    void readClips(false, false);
-    const dispose = onClipboardChanged((items) => setClips(items));
+    let disposed = false;
+    const subscription = onClipboardChanged(setClips);
+    void subscription.then(() => {
+      if (!disposed) void readClips();
+    });
     return () => {
-      void dispose.then((off) => off());
+      disposed = true;
+      void subscription.then((off) => off());
     };
-  }, [readClips]);
-
-  // The search list shows matching text copies under the launch results, so
-  // read the history once on mount even if the clipboard view is never opened.
-  useEffect(() => {
-    void readClips(false, false);
-  }, []);
-
+  }, [readClips, setClips]);
   useEffect(() => {
     const dispose = onNotesChanged((items) => setNotes(items));
     return () => {
@@ -394,19 +401,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!historyOpen) return;
-    const timer = window.setInterval(() => void readClips(true, true), CLIP_POLL_MS);
-    return () => window.clearInterval(timer);
+    if (historyOpen) void readClips();
   }, [historyOpen, readClips]);
 
   useEffect(() => {
     if (clipActive >= filteredClips.length) {
-      setClipActive(Math.max(0, filteredClips.length - 1));
+      setClipActiveState(Math.max(0, filteredClips.length - 1));
     }
   }, [filteredClips.length, clipActive]);
 
   useEffect(() => {
-    setClipActive(0);
+    setClipActiveState(0);
   }, [clipFilter, query]);
 
   useEffect(() => {
@@ -445,13 +450,11 @@ export function App() {
       try {
         await api.copyClip(item.id);
         setClipFeedback({ kind: "info", text: "已复制到剪贴板，可直接 Ctrl+V 粘贴" });
-        setClipCurrent(item.id === clips[0]?.id);
-        void readClips(false, false);
       } catch (error) {
         setClipFeedback({ kind: "error", text: errorText(error) });
       }
     },
-    [clips, readClips],
+    [],
   );
 
   /** Copies text with soft-wrapped lines joined. */
@@ -508,7 +511,11 @@ export function App() {
   const pauseRecording = useCallback(async (paused: boolean) => {
     setClipFeedback(null);
     try {
-      setPrivacyPause(await api.setClipboardPrivacyPause(paused));
+      const request = ++privacyRequest.current;
+      const remaining = await api.setClipboardPrivacyPause(paused);
+      if (request !== privacyRequest.current) return;
+      ++privacyRequest.current;
+      setPrivacyPause(remaining);
       setClipFeedback({
         kind: "info",
         text: paused ? "已暂停记录剪贴板，5 分钟后自动恢复" : "已恢复记录剪贴板",
@@ -565,6 +572,7 @@ export function App() {
   }, []);
 
   const deleteNote = useCallback(async (note: NoteItem) => {
+    if (!window.confirm(`删除便签「${noteTitle(note)}」？此操作无法撤销。`)) return;
     setFeedback(null);
     try {
       await api.deleteNote(note.id);
@@ -618,99 +626,55 @@ export function App() {
     input.setSelectionRange(input.value.length, input.value.length);
   }, []);
 
-  // Each show resets the launcher to a clean state and focuses the input.
-  useEffect(() => {
-    const dispose = onShown((mode) => {
-      setPanel({ type: "none" });
-      setFeedback(null);
-      setClipFeedback(null);
-      setActionMenu(null);
-      setOverlay(null);
-      setQuery("");
-      setActiveIndex(0);
-      setClipActive(0);
-      setClipFilter("all");
-      setView(showModeView(mode));
-      void readClips(mode === "history", mode === "history");
-      void readNotes();
-      if (mode === "skills") void readSkills();
-      requestAnimationFrame(focusInput);
-    });
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, [focusInput, readClips, readNotes]);
+  /** Drops any sub-view and the typed prefix, back to the launch list. */
+  const backToSearchView = useCallback(() => {
+    setPanel({ type: "none" });
+    setQuery("");
+    setActiveIndex(0);
+    setView("search");
+    requestAnimationFrame(focusInput);
+  }, [focusInput]);
+  const closeOverlay = useCallback(() => setOverlay(null), []);
+  const closeActionMenu = useCallback(() => setActionMenu(null), []);
+  useEscapeToHide({
+    overlayOpen: overlay !== null,
+    actionMenuOpen: actionMenu !== null,
+    view,
+    composingRef,
+    onCloseOverlay: closeOverlay,
+    onCloseActionMenu: closeActionMenu,
+    onBackToSearch: backToSearchView,
+  });
 
+  // Each show resets the launcher to a clean state and focuses the input;
+  // hiding clears transient UI. Config/autostart updates arrive from the backend.
+  useShowHideEvents({
+    focusInput,
+    readNotes,
+    readSkills,
+    invalidateFileSearch,
+    setPanel,
+    setFeedback,
+    setClipFeedback,
+    setActionMenu,
+    setOverlay,
+    setQuery,
+    setActiveIndex,
+    setClipActiveState,
+    setClipFilter,
+    setSkillGroup,
+    setShowPassiveSkills,
+    setSkillPath,
+    setShowGeneration,
+    setView,
+    setPinned,
+  });
   // Keep the blur-guard in sync so focus loss never drops unsaved edits.
   // An open note editor protects its draft; the action menu, overlay and the
   // notes list get the same protection because they are part of the task.
-  useEffect(() => {
-    void api.setPanelOpen(panelOpen || actionMenu !== null || overlay !== null || notesOpen);
-  }, [panelOpen, actionMenu, overlay, notesOpen]);
-
-  useEffect(() => {
-    const dispose = onHidden(() => {
-      setFeedback(null);
-      setClipFeedback(null);
-      setActionMenu(null);
-      setOverlay(null);
-      setQuery("");
-      setActiveIndex(0);
-      setView("search");
-    });
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, []);
-
-  useEffect(() => {
-    const dispose = onHotkeyChanged((hotkey) => {
-      setConfig((c) => (c ? { ...c, hotkey } : c));
-    });
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, []);
-
-  useEffect(() => {
-    const dispose = onAutostartChanged(setAutostart);
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, []);
-
-  // A click inside the window can hand the OS foreground to the WebView2 child
-  // window or a focus-stealing helper for a moment. Tell the backend that the
-  // user is interacting so that never counts as "switched to another app".
-  useEffect(() => {
-    let tail: number | undefined;
-    let active = false;
-
-    const set = (next: boolean) => {
-      if (next === active) return;
-      active = next;
-      api.setInteracting(next).catch(() => undefined);
-    };
-    const begin = () => {
-      window.clearTimeout(tail);
-      set(true);
-    };
-    const end = () => {
-      window.clearTimeout(tail);
-      tail = window.setTimeout(() => set(false), INTERACTION_TAIL_MS);
-    };
-
-    window.addEventListener("pointerdown", begin, true);
-    window.addEventListener("pointerup", end, true);
-    window.addEventListener("pointercancel", end, true);
-    return () => {
-      window.clearTimeout(tail);
-      set(false);
-      window.removeEventListener("pointerdown", begin, true);
-      window.removeEventListener("pointerup", end, true);
-      window.removeEventListener("pointercancel", end, true);
-    };
-  }, []);
+  useBlurGuard(panelOpen || actionMenu !== null || overlay !== null || notesOpen || pinned);
+  useConfigChanged(commitConfig);
+  useAutostartChanged(setAutostart);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -748,13 +712,16 @@ export function App() {
 
   const persist = useCallback(
     async (next: LauncherConfig) => {
-      const saved = await api.saveConfig(next);
-      setConfig(saved);
-      setConfigError(null);
-      setStartFresh(false);
-      return saved;
+      try {
+        const saved = await api.saveConfig(next);
+        configReceipts.commit(saved);
+        return saved;
+      } catch (error) {
+        if (errorText(error).includes("配置已更新")) await refresh();
+        throw error;
+      }
     },
-    [],
+    [refresh, configReceipts],
   );
 
   const saveEntry = useCallback(
@@ -767,15 +734,30 @@ export function App() {
       await persist({ ...config, entries: nextEntries });
       setPanel({ type: "manage" });
       setFeedback({ kind: "info", text: exists ? "已保存修改" : "已添加入口" });
-      api.loadIcons().then((list) => {
-        setIcons(Object.fromEntries(list.map((item) => [item.id, item.icon])));
-      });
     },
     [config, persist],
   );
 
-  const deleteEntry = useCallback(
+  /** Pin keeps an entry above the most-used ones; the usage counts decide the
+   * order below it. */
+  const toggleEntryPin = useCallback(
     async (entry: LauncherEntry) => {
+      if (!config) return;
+      const next = {
+        ...config,
+        entries: config.entries.map((e) => (e.id === entry.id ? { ...e, pinned: !e.pinned } : e)),
+      };
+      try {
+        await persist(next);
+        setFeedback({ kind: "info", text: entry.pinned ? "已取消置顶" : "已置顶" });
+      } catch (error) {
+        setFeedback({ kind: "error", text: errorText(error) });
+      }
+    },
+    [config, persist],
+  );
+
+  const deleteEntry = useCallback(    async (entry: LauncherEntry) => {
       if (!config) throw new Error("配置尚未加载");
       await persist({ ...config, entries: config.entries.filter((e) => e.id !== entry.id) });
       setFeedback({ kind: "info", text: `已删除「${entry.name}」` });
@@ -809,9 +791,8 @@ export function App() {
       if (!config) throw new Error("配置尚未加载");
       const next = { ...config.clipboard, ...patch };
       await persist({ ...config, clipboard: next });
-      if (next.history) void readClips(false, false);
     },
-    [config, persist, readClips],
+    [config, persist],
   );
 
   /** Saves the web-search fallback settings (kept out of launcher.json). */
@@ -821,11 +802,23 @@ export function App() {
     setFallback(await api.setSearchFallback(next));
   }, [fallback]);
 
+  /** Folder opener (Explorer or Arke), stored outside launcher.json too. */
+  const changeFolderOpener = useCallback(async (folderOpener: FolderOpener) => {
+    const next = await api.setAppSettings({ ...appSettings?.settings, folderOpener });
+    setAppSettings(next);
+  }, [appSettings]);
+
+  const changeEverythingExempt = useCallback(async (everythingExempt: string[] | null) => {
+    const next = await api.setAppSettings({
+      ...(appSettings?.settings ?? { folderOpener: "system" }),
+      everythingExempt,
+    });
+    setAppSettings(next);
+  }, [appSettings]);
+
   const clearClipHistory = useCallback(async () => {
     setClips(await api.clearClips());
-    setClipImages({});
-    setClipCurrent(false);
-  }, []);
+  }, [setClips]);
 
   /** "重新扫描": looks for apps installed since the last scan. */
   const rescan = useCallback(async () => {
@@ -849,11 +842,10 @@ export function App() {
     setPanel({ type: "none" });
     setQuery("");
     setClipFilter("all");
-    setClipActive(0);
+    setClipActiveState(0);
     setView("history");
-    void readClips(true, true);
     requestAnimationFrame(focusInput);
-  }, [focusInput, readClips]);
+  }, [focusInput]);
 
   const openNotesView = useCallback(() => {
     setPanel({ type: "none" });
@@ -864,36 +856,19 @@ export function App() {
     requestAnimationFrame(focusInput);
   }, [focusInput, readNotes]);
 
-  useEffect(() => {
-    const dispose = onOpenHistory(() => openHistoryView());
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, [openHistoryView]);
-
-  const openSkillsView = useCallback(() => {
+  const openSkillsView = useCallback((path: string | null = null) => {
     setPanel({ type: "none" });
     setQuery("");
-    setSkillGroup("all");
-    setSkillActive(0);
+    const target = path ? skillsView?.skills.find((item) => item.path === path) : null;
+    setSkillGroup(target ? target.category : defaultSkillGroup(skillsView));
+    setShowPassiveSkills(Boolean(target?.passive));
+    setSkillPath(path);
     setView("skills");
     void readSkills();
     requestAnimationFrame(focusInput);
-  }, [focusInput, readSkills]);
+  }, [focusInput, readSkills, skillsView]);
 
-  useEffect(() => {
-    const dispose = onOpenNotes(() => openNotesView());
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, [openNotesView]);
-
-  useEffect(() => {
-    const dispose = onOpenSkills(() => openSkillsView());
-    return () => {
-      void dispose.then((off) => off());
-    };
-  }, [openSkillsView]);
+  useOpenViewEvents({ openHistory: openHistoryView, openNotes: openNotesView, openSkills: openSkillsView });
 
   const changeAutostart = useCallback(async (enabled: boolean) => {
     const actual = await api.setAutostart(enabled);
@@ -916,6 +891,16 @@ export function App() {
   );
 
   // ----- row helpers ------------------------------------------------------
+  /** Opens an Everything hit with its default program. */
+  const openFileHit = useCallback(async (hit: FileHit) => {
+    try {
+      await api.openFile(hit.path);
+      setActiveIndex(0);
+    } catch (error) {
+      setFeedback({ kind: "error", text: errorText(error) });
+    }
+  }, []);
+
   /** `/name` on the clipboard: what you type to invoke the skill. */
   const copySkill = useCallback(async (skill: SkillItem) => {
     await navigator.clipboard?.writeText(`/${skill.name}`);
@@ -944,22 +929,32 @@ export function App() {
     setFeedback({ kind: "info", text: `已复制 ${result.value}` });
   }, []);
 
-  const openSkillFile = useCallback(async (skill: SkillItem) => {
+  const openSkill = useCallback(async (skill: SkillItem) => {
     try {
       await api.openSkill(skill.path);
     } catch (error) {
       setFeedback({ kind: "error", text: errorText(error) });
     }
   }, []);
-
   const skillActionsFor = useCallback(
     (skill: SkillItem): ActionItem[] => [
       { id: "copy", label: `复制 /${skill.name}`, hint: "Enter", run: () => copySkill(skill) },
       { id: "paste", label: "粘贴到原窗口", hint: "Ctrl+Enter", run: () => pasteSkill(skill) },
-      { id: "open", label: "打开 SKILL.md", hint: "O", run: () => openSkillFile(skill) },
+      { id: "open", label: "打开 SKILL.md", run: () => openSkill(skill) },
     ],
-    [copySkill, pasteSkill, openSkillFile],
+    [copySkill, pasteSkill, openSkill],
   );
+
+
+  /** Text to QR code: the overlay asks the backend for the matrix. */
+  const openQr = useCallback((text: string, label?: string) => {
+    setOverlay({ kind: "qr", text, label: label ?? "二维码" });
+  }, []);
+
+  /** A note to QR code: the backend expands {date}/{time}/{clipboard}. */
+  const openNoteQr = useCallback((note: NoteItem) => {
+    setOverlay({ kind: "qr", noteId: note.id, label: noteTitle(note) });
+  }, []);
 
   const openTarget = useCallback(async (target: string) => {
     await api.openClipTarget("open-url", target);
@@ -991,6 +986,9 @@ export function App() {
           run: () => navigator.clipboard?.writeText(entry.target),
         });
       }
+      if (entry.kind === "url") {
+        items.push({ id: "qr", label: "生成二维码", run: () => openQr(entry.target, entry.name) });
+      }
       items.push({
         id: "save-note",
         label: "存为便签（记下这条）",
@@ -1000,14 +998,21 @@ export function App() {
         },
       });
       items.push({
+        id: "pin",
+        label: entry.pinned ? "取消置顶" : "置顶",
+        hint: "Ctrl+P",
+        run: () => toggleEntryPin(entry),
+      });
+      items.push({
         id: "edit",
         label: "编辑入口",
         run: () => setPanel({ type: "editor", entry }),
       });
       return items;
     },
-    [activate],
+    [activate, toggleEntryPin, openQr],
   );
+
 
   const clipActionsFor = useCallback(
     (item: ClipItem, semantic: ClipboardAction[]): ActionItem[] => {
@@ -1025,6 +1030,9 @@ export function App() {
       if (item.kind === "text") {
         items.push({ id: "copy-clean", label: "纯文本粘贴（合并换行）", run: () => copyClean(item) });
         items.push({ id: "save-note", label: "存为便签", hint: "Ctrl+N", run: () => saveClipAsNote(item) });
+      }
+      if (canBuildQr(item)) {
+        items.push({ id: "qr", label: "生成二维码", run: () => openQr(item.text ?? "") });
       }
       for (const action of semantic) {
         if (action.id === "open-url" && action.target) {
@@ -1076,7 +1084,7 @@ export function App() {
       items.push({ id: "delete", label: "删除", hint: "Del", danger: true, run: () => deleteClip(item) });
       return items;
     },
-    [pasteClip, copyClip, copyClean, saveClipAsNote, togglePin, deleteClip],
+    [pasteClip, copyClip, copyClean, saveClipAsNote, togglePin, deleteClip, openQr],
   );
 
   const noteActionsFor = useCallback(
@@ -1084,6 +1092,7 @@ export function App() {
       { id: "paste", label: "粘贴到原窗口", hint: "Ctrl+Enter", run: () => pasteNote(note.id) },
       { id: "copy", label: "复制（展开片段）", hint: "Enter", run: () => copyNote(note.id) },
       { id: "edit", label: "编辑", run: () => openNoteEditor(note) },
+      { id: "qr", label: "生成二维码", run: () => openNoteQr(note) },
       {
         id: "pin",
         label: note.pinned ? "取消置顶" : "置顶",
@@ -1092,7 +1101,7 @@ export function App() {
       },
       { id: "delete", label: "删除", hint: "Del", danger: true, run: () => deleteNote(note) },
     ],
-    [pasteNote, copyNote, openNoteEditor, toggleNotePin, deleteNote],
+    [pasteNote, copyNote, openNoteEditor, openNoteQr, toggleNotePin, deleteNote],
   );
 
   const systemActionsFor = useCallback(
@@ -1192,37 +1201,10 @@ export function App() {
     [],
   );
 
-  const onActionMenuKey = useCallback(
-    (event: ReactKeyboardEvent) => {
-      if (!actionMenu) return false;
-      const { items, index } = actionMenu;
-      switch (event.key) {
-        case "ArrowDown":
-          event.preventDefault();
-          setActionMenu({ items, index: (index + 1) % items.length });
-          return true;
-        case "ArrowUp":
-          event.preventDefault();
-          setActionMenu({ items, index: (index - 1 + items.length) % items.length });
-          return true;
-        case "Enter":
-          event.preventDefault();
-          void runAction(items[index]);
-          return true;
-        case "Escape":
-          event.preventDefault();
-          setActionMenu(null);
-          return true;
-        case "Ctrl+k":
-          return true;
-        default:
-          return false;
-      }
-    },
-    [actionMenu, runAction],
-  );
+  const onActionMenuKey = (event: ReactKeyboardEvent) =>
+    handleActionMenuKey(event, { menu: actionMenu, setMenu: setActionMenu, runAction });
 
-  /** `/name` on the clipboard: what you type to invoke the skill. */
+  // ----- row activation  /** `/name` on the clipboard: what you type to invoke the skill. */
   // ----- row activation ---------------------------------------------------
   const activateRow = useCallback(
     (row: ListRow) => {
@@ -1230,14 +1212,17 @@ export function App() {
         case "command":
           openCommand(row.command.id);
           break;
+        case "qr":
+          openQr(row.text);
+          break;
+        case "file":
+          void openFileHit(row.hit);
+          break;
         case "clip":
           void copyClipById(row.clip.id);
           break;
         case "skill":
-          // Enter on a skill row in the normal list goes to the sheet with
-          // that skill selected, so ↑↓ and O keep working there.
-          setSkillActive(Math.max(0, visibleSkills.findIndex((s) => s.name === row.skill.name)));
-          openSkillsView();
+          openSkillsView(row.skill.path);
           break;
         case "calc":
           void copyCalc(row.result);
@@ -1273,7 +1258,7 @@ export function App() {
           break;
       }
     },
-    [activate, copyNote, copySkill, copyCalc, copyClipById, openTarget, openCommand],
+    [activate, copyNote, copyCalc, copyClipById, openTarget, openCommand, openSkillsView],
   );
 
   const openNoteFromList = useCallback(
@@ -1283,298 +1268,90 @@ export function App() {
     [],
   );
 
-  /** Skills sheet keys: ↑↓ move, Enter copies `/name`, Ctrl+Enter pastes,
-   * O opens SKILL.md, Tab cycles the views. */
-  const onSkillKeyDown = (event: ReactKeyboardEvent) => {
-    const active = visibleSkills[skillActive];
-    const ctrl = event.ctrlKey || event.metaKey;
-    switch (event.key) {
-      case "Tab":
-        event.preventDefault();
-        cycleView(event.shiftKey ? -1 : 1);
-        break;
-      case "ArrowDown":
-        event.preventDefault();
-        if (visibleSkills.length) setSkillActive((i) => (i + 1) % visibleSkills.length);
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        if (visibleSkills.length) setSkillActive((i) => (i - 1 + visibleSkills.length) % visibleSkills.length);
-        break;
-      case "Enter":
-        if (!active) break;
-        event.preventDefault();
-        if (ctrl) void pasteSkill(active);
-        else void copySkill(active);
-        break;
-      default:
-        if (event.key.toLowerCase() === "o" && active) {
-          event.preventDefault();
-          void openSkillFile(active);
-        }
-        break;
-    }
-  };
+
+  const onSkillKeyDown = (event: ReactKeyboardEvent) =>
+    handleSkillKeyDown(event, { visibleSkills, skillActive, setSkillPath, cycleView, copySkill, pasteSkill });
 
   // ----- keyboard ---------------------------------------------------------
-  const onKeyDown = (event: ReactKeyboardEvent) => {
-    // Escape is the global "leave" key: it hides the window from every screen
-    // (search, clipboard, notes, settings, entry management and the editor) and
-    // never walks back panel by panel.
-    if (event.key === "Escape" && !isComposing(event) && !composingRef.current) {
-      event.preventDefault();
-      if (overlay) setOverlay(null);
-      else void api.hideWindow();
-      return;
-    }
-    // While an IME is composing, Enter/arrows belong to the candidate window.
-    if (isComposing(event) || composingRef.current) return;
-    // The overlay owns its own keys from here on.
-    if (overlay) return;
-    // The action menu sits above whichever view is open.
-    if (actionMenu && onActionMenuKey(event)) return;
-    // The panels handle their own keys from here on.
-    if (panelOpen) return;
+  const onClipKeyDown = (event: ReactKeyboardEvent) =>
+    handleClipKeyDown(event, {
+      filteredClips,
+      clipActive,
+      setClipActive: setClipActiveState,
+      setClipFilter,
+      cycleView,
+      pasteOnEnter: config?.clipboard.pasteOnEnter ?? false,
+      query,
+      copyClip,
+      pasteClip,
+      deleteClip,
+      togglePin,
+      saveClipAsNote,
+      openClipOverlay: (item) => setOverlay({ kind: "clip", item }),
+    });
 
-    const ctrl = event.ctrlKey || event.metaKey;
-    // Ctrl+K / "→" on a selected row: the same secondary actions everywhere.
-    if ((ctrl && event.key.toLowerCase() === "k") || (event.key === "ArrowRight" && !query)) {
-      event.preventDefault();
-      openActionMenu();
-      return;
-    }
+  const onNoteKeyDown = (event: ReactKeyboardEvent) =>
+    handleNoteKeyDown(event, {
+      filteredNotes,
+      noteActive,
+      setNoteActive,
+      cycleView,
+      query,
+      copyNote,
+      pasteNote,
+      deleteNote,
+      toggleNotePin,
+      openNoteFromList,
+      openNoteEditor,
+    });
 
-    if (notesOpen) {
-      onNoteKeyDown(event);
-      return;
-    }
-    if (historyOpen) {
-      onClipKeyDown(event);
-      return;
-    }
-    if (skillsOpen) {
-      onSkillKeyDown(event);
-      return;
-    }
-
-    switch (event.key) {
-      case "Tab":
-        // Tab cycles 启动 → 剪贴板 → 便签; Shift+Tab goes back. The focus never
-        // leaves the input.
-        event.preventDefault();
-        cycleView(event.shiftKey ? -1 : 1);
-        break;
-      case "ArrowDown":
-        event.preventDefault();
-        if (noteMode) {
-          if (visibleNotes.length) setNoteActive((i) => (i + 1) % visibleNotes.length);
-        } else if (rows.length) setActiveIndex((i) => (i + 1) % rows.length);
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        if (noteMode) {
-          if (visibleNotes.length) setNoteActive((i) => (i - 1 + visibleNotes.length) % visibleNotes.length);
-        } else if (rows.length) setActiveIndex((i) => (i - 1 + rows.length) % rows.length);
-        break;
-      case "PageDown":
-        event.preventDefault();
-        if (!noteMode && rows.length) setActiveIndex((i) => Math.min(rows.length - 1, i + RESULT_PAGE_STEP));
-        break;
-      case "PageUp":
-        event.preventDefault();
-        if (!noteMode && rows.length) setActiveIndex((i) => Math.max(0, i - RESULT_PAGE_STEP));
-        break;
-      case "Enter": {
-        event.preventDefault();
-        if (prefix?.kind === "clip") {
-          // "c <text>": jump into the clipboard with that search.
-          setView("history");
-          setClipFilter("all");
-          setClipActive(0);
-          setQuery(prefix.text);
-          void readClips(true, true);
-          break;
-        }
-        if (prefix?.kind === "note") {
-          const activeNote = visibleNotes[noteActive];
-          if (activeNote) {
-            void pasteNote(activeNote.id);
-            break;
-          }
-          if (prefix.text.trim()) {
-            void captureNote(prefix.text.trim());
-            break;
-          }
-        }
-        if (noteMode) {
-          const activeNote = filteredNotes[noteActive];
-          // With nothing listed ("n " alone), Enter opens a new note.
-          if (activeNote) void pasteNote(activeNote.id);
-          else openNoteEditor(null);
-          break;
-        }
-        const target = rows[activeIndex];
-        if (target) activateRow(target);
-        break;
-      }
-      case "Delete":
-      case "Backspace":
-        if (ctrl && noteMode) {
-          const activeNote = visibleNotes[noteActive];
-          if (activeNote) {
-            event.preventDefault();
-            void deleteNote(activeNote);
-          }
-        }
-        break;
-      default:
-        if (ctrl && event.key.toLowerCase() === "n" && !noteMode) {
-          event.preventDefault();
-          openNoteEditor(null);
-        } else if (ctrl && event.key.toLowerCase() === "p") {
-          if (noteMode) {
-            const activeNote = visibleNotes[noteActive];
-            if (activeNote) {
-              event.preventDefault();
-              void toggleNotePin(activeNote);
-            }
-          }
-        }
-        break;
-    }
-  };
-
-  /** Clipboard history keys: ↑↓ move, Enter pastes or copies, Ctrl+C copies,
-   * Ctrl+P pins, Delete removes, Ctrl+1..4 switch the type filter. */
-  const onClipKeyDown = (event: ReactKeyboardEvent) => {
-    const active = filteredClips[clipActive];
-    const ctrl = event.ctrlKey || event.metaKey;
-    if (ctrl && /^[1-4]$/.test(event.key)) {
-      event.preventDefault();
-      setClipFilter(FILTER_ORDER[Number(event.key) - 1]);
-      return;
-    }
-    switch (event.key) {
-      case "Tab":
-        event.preventDefault();
-        cycleView(event.shiftKey ? -1 : 1);
-        break;
-      case "ArrowDown":
-        event.preventDefault();
-        if (filteredClips.length) setClipActive((i) => (i + 1) % filteredClips.length);
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        if (filteredClips.length) setClipActive((i) => (i - 1 + filteredClips.length) % filteredClips.length);
-        break;
-      case "PageDown":
-        event.preventDefault();
-        setClipActive((i) => Math.min(filteredClips.length - 1, i + 6));
-        break;
-      case "PageUp":
-        event.preventDefault();
-        setClipActive((i) => Math.max(0, i - 6));
-        break;
-      case "Home":
-        if (event.ctrlKey) {
-          event.preventDefault();
-          setClipActive(0);
-        }
-        break;
-      case "Enter":
-        if (!active) break;
-        event.preventDefault();
-        if (config?.clipboard.pasteOnEnter) {
-          void pasteClip(active);
-        } else {
-          // Ctrl+Enter always pastes, whatever the default is.
-          if (ctrl) void pasteClip(active);
-          else void copyClip(active);
-        }
-        break;
-      case "Delete":
-        if (active) {
-          event.preventDefault();
-          void deleteClip(active);
-        }
-        break;
-      case " ":
-        if (active) {
-          event.preventDefault();
-          setOverlay({ kind: "clip", item: active, image: clipImages[active.id] });
-        }
-        break;
-      default:
-        if (ctrl && event.key.toLowerCase() === "c" && active) {
-          event.preventDefault();
-          void copyClip(active);
-        } else if (ctrl && event.key.toLowerCase() === "p" && active) {
-          event.preventDefault();
-          void togglePin(active);
-        } else if (ctrl && event.key.toLowerCase() === "n" && active) {
-          event.preventDefault();
-          void saveClipAsNote(active);
-        }
-        break;
-    }
-  };
-
-  /** Notes keys: ↑↓ move, Enter pastes, Ctrl+Enter copies, E edits,
-   * Space opens the preview, Ctrl+P pins, Delete removes. */
-  const onNoteKeyDown = (event: ReactKeyboardEvent) => {
-    const active = filteredNotes[noteActive];
-    const ctrl = event.ctrlKey || event.metaKey;
-    switch (event.key) {
-      case "Tab":
-        event.preventDefault();
-        cycleView(event.shiftKey ? -1 : 1);
-        break;
-      case "ArrowDown":
-        event.preventDefault();
-        if (filteredNotes.length) setNoteActive((i) => (i + 1) % filteredNotes.length);
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        if (filteredNotes.length) setNoteActive((i) => (i - 1 + filteredNotes.length) % filteredNotes.length);
-        break;
-      case "Enter":
-        if (!active) break;
-        event.preventDefault();
-        if (ctrl) void copyNote(active.id);
-        else void pasteNote(active.id);
-        break;
-      case "Delete":
-        if (active) {
-          event.preventDefault();
-          void deleteNote(active);
-        }
-        break;
-      case " ":
-        if (active) {
-          event.preventDefault();
-          openNoteFromList(active);
-        }
-        break;
-      default:
-        if (ctrl && event.key.toLowerCase() === "n") {
-          event.preventDefault();
-          openNoteEditor(null);
-        } else if (ctrl && event.key.toLowerCase() === "p" && active) {
-          event.preventDefault();
-          void toggleNotePin(active);
-        } else if (event.key.toLowerCase() === "e" && active) {
-          event.preventDefault();
-          openNoteEditor(active);
-        }
-        break;
-    }
-  };
+  const onKeyDown = (event: ReactKeyboardEvent) =>
+    handleLauncherKeyDown(event, {
+      composing: composingRef.current,
+      overlayOpen: overlay !== null,
+      actionMenuOpen: actionMenu !== null,
+      onActionMenuKey,
+      panelOpen,
+      view,
+      query,
+      editable,
+      docked,
+      activate,
+      rows,
+      notesOpen,
+      onNoteKeyDown,
+      historyOpen,
+      onClipKeyDown,
+      skillsOpen,
+      onSkillKeyDown,
+      openActionMenu,
+      cycleView,
+      noteMode,
+      visibleNotes,
+      noteActive,
+      setNoteActive,
+      activeIndex,
+      setActiveIndex,
+      prefix,
+      setView,
+      setClipFilter,
+      setClipActiveState,
+      setQuery,
+      filteredNotes,
+      pasteNote,
+      openNoteEditor,
+      captureNote,
+      activateRow,
+      toggleNotePin,
+      toggleEntryPin,
+    });
 
   const openAdd = (defaults?: { kind: EntryKind; target: string }): void => {
     setPanel({ type: "editor", entry: null, defaults });
   };
 
   const openSettings = (tab: SettingsTab): void => {
+    if (tab === "notes") void readNotes(config?.clipboard.notesDir ?? "");
     setPanel({ type: "settings", tab });
     setFeedback(null);
   };
@@ -1603,7 +1380,7 @@ export function App() {
             ? "输入便签内容，回车即保存…"
             : skillMode
               ? "搜索技能…"
-              : "搜索程序、命令、便签或技能；n 记便签，c 剪贴板，s 技能…";
+              : "搜索程序、文件或命令；n 记便签，c 剪贴板，s 技能，qr 生成二维码，f 搜文件…";
 
   return (
     <div className="frame" onKeyDown={onKeyDown}>
@@ -1624,6 +1401,7 @@ export function App() {
           configError={configError}
           onAdd={() => openAdd()}
           onEdit={(entry) => setPanel({ type: "editor", entry })}
+          onTogglePin={toggleEntryPin}
           onDelete={deleteEntry}
           onClose={closePanel}
         />
@@ -1645,12 +1423,19 @@ export function App() {
             onPause: pauseRecording,
             privacyPause,
           }}
-          search={{ fallback, onFallbackChange: changeFallback }}
+          search={{
+            fallback,
+            onFallbackChange: changeFallback,
+            appSettings,
+            onFolderOpenerChange: changeFolderOpener,
+            onEverythingExemptChange: changeEverythingExempt,
+          }}
           data={{
             portable: dataInfo?.portable ?? false,
             warning: dataInfo?.portableWarning ?? false,
             configDir: dataInfo?.configDir ?? "",
-            portableDir: dataInfo?.portableDir ?? "",
+            dataDir: dataInfo?.dataDir ?? "",
+            onRestore: restoreBackup,
             restarting,
             onRestart: async () => {
               setRestarting(true);
@@ -1668,7 +1453,11 @@ export function App() {
             broken: notesBroken,
             count: notes.length,
             markdownDir: config.clipboard.notesDir ?? "",
-            onMarkdownDirChange: (dir) => changeClipboard({ notesDir: dir }),
+            markdownWarning: markdownReport?.markdownDir === (config.clipboard.notesDir ?? "") ? markdownReport.markdownWarning : null,
+            onMarkdownDirChange: async (dir) => {
+              await changeClipboard({ notesDir: dir });
+              await readNotes(dir);
+            },
           }}
           general={{
             entries,
@@ -1696,182 +1485,78 @@ export function App() {
         />
       ) : (
         <>
-          <header className="search">
-            <svg className="search-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="10.5" cy="10.5" r="6" />
-              <path d="M15 15l4.5 4.5" />
-            </svg>
-            <input
-              ref={inputRef}
-              value={query}
-              autoFocus
-              spellCheck={false}
-              placeholder={placeholder}
-              aria-label={
-                panelOpen ? "设置内的搜索框只供输入，按 Esc 关闭窗口" : `在${viewLabel}中搜索`
-              }
-              aria-controls={historyOpen ? "clips" : notesOpen ? "notes" : "results"}
-              aria-activedescendant={
-                historyOpen
-                  ? filteredClips[clipActive]
-                    ? `clip-${filteredClips[clipActive].id}`
+          <TopBar
+            inputRef={inputRef}
+            query={query}
+            placeholder={placeholder}
+            ariaLabel={panelOpen ? "设置内的搜索框只供输入，按 Esc 关闭窗口" : `在${viewLabel}中搜索`}
+            ariaControls={historyOpen ? "clips" : notesOpen ? "notes" : skillsOpen ? "skills-board" : "results"}
+            ariaActiveDescendant={
+              historyOpen
+                ? filteredClips[clipActive]
+                  ? `clip-${filteredClips[clipActive].id}`
+                  : undefined
+                : notesOpen
+                  ? filteredNotes[noteActive]
+                    ? `note-${filteredNotes[noteActive].id}`
                     : undefined
-                  : notesOpen
-                    ? filteredNotes[noteActive]
-                      ? `note-${filteredNotes[noteActive].id}`
-                      : undefined
+                  : skillsOpen
+                    ? visibleSkills[skillActive] ? `skill-card-${skillActive}` : undefined
                     : rows[activeIndex]
-                      ? rowDomId(rows[activeIndex])
-                      : undefined
-              }
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {composing && <span className="composing">输入中</span>}
-            <nav className="view-switch" role="tablist" aria-label="视图">
-              {(["search", "history", "notes", "skills"] as View[]).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === value}
-                  className={cx("view-tab", view === value && "is-on")}
-                  title={`${VIEW_LABEL[value]}（Tab 切换）`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (value === "history") openHistoryView();
-                    else if (value === "notes") openNotesView();
-                    else if (value === "skills") openSkillsView();
-                    else {
-                      setView("search");
-                      requestAnimationFrame(focusInput);
-                    }
-                  }}
-                >
-                  {VIEW_LABEL[value]}
-                </button>
-              ))}
-            </nav>
-            <button
-              type="button"
-              className="icon-button"
-              title="管理入口：添加、编辑、删除"
-              aria-label="管理入口"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setPanel({ type: "manage" })}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 7h16M4 12h16M4 17h10" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              title={`设置：快捷键（当前 ${config.hotkey}）、剪贴板、便签、开机启动`}
-              aria-label="设置"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => openSettings("shortcuts")}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M12 3v2.2M12 18.8V21M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M3 12h2.2M18.8 12H21M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" />
-              </svg>
-            </button>
-          </header>
+                    ? rowDomId(rows[activeIndex])
+                    : undefined
+            }
+            composing={composing}
+            onQueryChange={(value) => {
+              setQuery(value);
+              if (skillsOpen) setSkillPath(null);
+            }}
+            pinned={pinned}
+            onTogglePinned={() => setPinned((value) => !value)}
+            hotkey={config.hotkey}
+            onOpenSettings={() => openSettings("shortcuts")}
+          />
 
-          {configError && (
-            <div className="error banner" role="alert">
-              <span>{configError}</span>
-              {startFresh ? (
-                <span className="banner-action">原文件已备份为 *.broken-*.json</span>
-              ) : (
-                <button
-                  type="button"
-                  className="button ghost small"
-                  onClick={() => {
-                    void api
-                      .resetConfig()
-                      .then((fresh) => {
-                        setConfig(fresh);
-                        setConfigError(null);
-                        setStartFresh(true);
-                        setFeedback({ kind: "info", text: "原配置已备份，可以重新添加入口了" });
-                      })
-                      .catch((e) => setFeedback({ kind: "error", text: String(e) }));
-                  }}
-                >
-                  备份后重新开始
-                </button>
-              )}
-            </div>
-          )}
-          {!configError && warnings.length > 0 && (
-            <p className="notice banner" role="status">
-              {warnings.join("；")}
-            </p>
-          )}
-          {hotkeyWarning && (
-            <div className="notice banner warn" role="alert">
-              <span>{hotkeyWarning}</span>
-              <button
-                type="button"
-                className="button ghost small"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => openSettings("shortcuts")}
-              >
-                去修改
-              </button>
-            </div>
-          )}
-          {prefix?.kind === "note" && prefix.text.trim() && (
-            <p className="notice banner" role="status">
-              回车记下便签：「{prefix.text.trim().slice(0, 60)}」
-            </p>
-          )}
-          {feedback && (
-            <p className={cx("notice banner", feedback.kind === "error" && "error")} role="alert">
-              {feedback.text}
-            </p>
-          )}
-          {privacyPause > 0 && (
-            <p className="notice banner warn" role="status">
-              <span>
-                已暂停记录剪贴板，还有 {Math.ceil(privacyPause / 60)} 分钟自动恢复
-              </span>
-              <button
-                type="button"
-                className="button ghost small"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void pauseRecording(false)}
-              >
-                立即恢复
-              </button>
-            </p>
-          )}
-          {clipFeedback && (
-            <p
-              className={cx("notice banner", clipFeedback.kind === "error" && "error")}
-              role="status"
-            >
-              {clipFeedback.text}
-            </p>
-          )}
+          <SearchBanners
+            configError={configError}
+            startFresh={startFresh}
+            onResetConfig={resetConfig}
+            warnings={warnings}
+            hotkeyWarning={hotkeyWarning}
+            onOpenShortcuts={() => openSettings("shortcuts")}
+            notePrefixText={prefix?.kind === "note" ? prefix.text.trim() : ""}
+            feedback={feedback}
+            privacyPause={privacyPause}
+            onResumeRecording={() => void pauseRecording(false)}
+            clipFeedback={clipFeedback}
+          />
 
           {skillsOpen ? (
             <SkillsBoard
               view={skillsView}
               loading={skillsLoading}
               query={query}
-              group={skillGroup}
+              group={currentSkillGroup}
+              items={visibleSkills}
               activeIndex={skillActive}
+              showPassive={showPassiveSkills}
+              onTogglePassive={() => setShowPassiveSkills((value) => !value)}
               onGroup={(group) => {
+                setQuery("");
                 setSkillGroup(group);
-                setSkillActive(0);
+                setShowPassiveSkills(false);
+                setSkillPath(null);
               }}
-              onHover={setSkillActive}
+              onHover={(index) => setSkillPath(visibleSkills[index]?.path ?? null)}
               onCopy={(skill) => void copySkill(skill)}
               onPaste={(skill) => void pasteSkill(skill)}
-              onOpenFile={(skill) => void openSkillFile(skill)}
               onRefresh={() => void readSkills(true)}
+              onEditLayout={() => {
+                void api
+                  .openSkillLayout()
+                  .then(() => setFeedback({ kind: "info", text: "改完 skills-layout.json 后点刷新" }))
+                  .catch((error) => setFeedback({ kind: "error", text: errorText(error) }));
+              }}
             />
           ) : notesOpen ? (
             <NoteList
@@ -1880,25 +1565,29 @@ export function App() {
               query={query}
               onHover={setNoteActive}
               onOpen={openNoteFromList}
+              onEdit={openNoteEditor}
               onPaste={(note) => void pasteNote(note.id)}
               onPin={(note) => void toggleNotePin(note)}
               onDelete={(note) => void deleteNote(note)}
               onNew={() => openNoteEditor(null)}
+              onQr={openNoteQr}
             />
           ) : historyOpen ? (
             <ClipList
               items={filteredClips}
-              images={clipImages}
+              images={media.thumbs}
+              onNeedThumb={media.needThumb}
               activeIndex={clipActive}
               query={query}
               current={clipCurrent}
-              onHover={setClipActive}
+              onHover={hoverClip}
               onPaste={(item) => void pasteClip(item)}
               onCopy={(item) => void copyClip(item)}
               onPin={(item) => void togglePin(item)}
               onDelete={(item) => void deleteClip(item)}
               onSaveNote={(item) => void saveClipAsNote(item)}
-              onPreview={(item) => setOverlay({ kind: "clip", item, image: clipImages[item.id] })}
+              onQr={(item) => openQr(item.text ?? "", clipPreview(item).slice(0, 40))}
+              onPreview={(item) => setOverlay({ kind: "clip", item })}
             />
           ) : noteMode ? (
             <NoteList
@@ -1907,177 +1596,79 @@ export function App() {
               query={prefix?.kind === "note" ? prefix.text : query}
               onHover={setNoteActive}
               onOpen={openNoteFromList}
+              onEdit={openNoteEditor}
               onPaste={(note) => void pasteNote(note.id)}
               onPin={(note) => void toggleNotePin(note)}
               onDelete={(note) => void deleteNote(note)}
-              onNew={(text = prefix?.kind === "note" ? prefix.text.trim() : "") =>
-                text ? void captureNote(text) : openNoteEditor(null)
-              }
+              onNew={() => {
+                const text = prefix?.kind === "note" ? prefix.text.trim() : "";
+                if (text) void captureNote(text);
+                else openNoteEditor(null);
+              }}
+              onQr={openNoteQr}
             />
           ) : (
-            <main className="body" id="results">
-              {configError && !editable ? (
-                <div className="empty">
-                  <p className="empty-title">配置文件损坏</p>
-                  <p className="empty-hint">
-                    原文件已保留在 {configError.match(/[A-Z]:\\[^，]+/)?.[0] ?? "配置目录"}。
-                    修复后重新呼出即可加载；如需放弃原内容，请点击上方“备份后重新开始”。
-                  </p>
-                </div>
-              ) : entries.length === 0 ? (
-                <EmptyFirst onAdd={() => openAdd()} />
-              ) : rows.length === 0 ? (
-                <div className="empty">
-                  <p className="empty-title">
-                    {`没有匹配「${query.trim()}」的入口`}
-                  </p>
-                  <p className="empty-hint">
-                    试试名称、拼音或文件名；也可以用 n 记便签、c 搜剪贴板。
-                  </p>
-                  <button type="button" className="button primary" onClick={() => openAdd()}>
-                    添加入口
-                  </button>
-                </div>
-              ) : (
-                <ResultList
-                  rows={rows}
-                  icons={icons}
-                  query={searchText}
-                  activeIndex={activeIndex}
-                  onHover={setActiveIndex}
-                  onActivate={activateRow}
-                />
-              )}
-            </main>
+            <>
+              <SearchBody
+                entries={entries}
+                docked={docked}
+                icons={icons}
+                fileState={fileState}
+                configError={configError}
+                editable={editable}
+                query={query}
+                rows={rows}
+                searchText={searchText}
+                activeIndex={activeIndex}
+                fileActionsBlocked={fileActionsBlocked}
+                onLaunchEntry={(entry) => void activate(entry)}
+                onUnpinEntry={(entry) => void toggleEntryPin(entry)}
+                onManage={() => setPanel({ type: "manage" })}
+                onAdd={() => openAdd()}
+                onHoverRow={setActiveIndex}
+                onActivateRow={activateRow}
+                onTogglePinEntry={(entry) => void toggleEntryPin(entry)}
+              />
+            </>
           )}
 
-          <footer className="statusbar">
-            {skillsOpen || skillMode ? (
-              <>
-                <span>
-                  <kbd>↑</kbd>
-                  <kbd>↓</kbd> 选择
-                </span>
-                <span>
-                  <kbd>Enter</kbd> 复制 /name
-                </span>
-                <span>
-                  <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 粘贴
-                </span>
-                <span>
-                  <kbd>O</kbd> 打开 SKILL.md
-                </span>
-                <span className="spacer" />
-                <span className="count">{skillsView?.skills.length ?? 0} 个技能</span>
-              </>
-            ) : notesOpen || noteMode ? (
-              <>
-                <span>
-                  <kbd>↑</kbd>
-                  <kbd>↓</kbd> 选择
-                </span>
-                <span>
-                  <kbd>Enter</kbd> 粘贴
-                </span>
-                <span>
-                  <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 复制
-                </span>
-                <span>
-                  <kbd>Space</kbd> 预览
-                </span>
-                <span>
-                  <kbd>Ctrl</kbd>+<kbd>K</kbd> 更多
-                </span>
-                <span className="spacer" />
-                <span className="count">{notes.length} 条便签</span>
-              </>
-            ) : historyOpen ? (
-              <>
-                <span>
-                  <kbd>↑</kbd>
-                  <kbd>↓</kbd> 选择
-                </span>
-                <span>
-                  <kbd>Enter</kbd> {config.clipboard.pasteOnEnter ? "粘贴" : "复制"}
-                </span>
-                <span>
-                  <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 粘贴
-                </span>
-                <span>
-                  <kbd>Ctrl</kbd>+<kbd>P</kbd> 固定
-                </span>
-                <span>
-                  <kbd>Del</kbd> 删除
-                </span>
-                <span>
-                  <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>4</kbd> 筛选
-                </span>
-                <span className="spacer" />
-                <span className="count" title={`最多保存 ${config.clipboard.limit} 条`}>
-                  {clips.length} / {config.clipboard.limit} 条
-                </span>
-              </>
-            ) : (
-              <>
-                <span>
-                  <kbd>↑</kbd>
-                  <kbd>↓</kbd> 选择
-                </span>
-                <span>
-                  <kbd>Enter</kbd> 打开
-                </span>
-                <span>
-                  <kbd>Tab</kbd> 切换视图
-                </span>
-                <span className="spacer" />
-                <span className="count" title={`便签 ${notes.length} 条，剪贴板 ${clips.length} 条`}>
-                  {notes.length} 便签 · {clips.length} 剪贴
-                </span>
-                <button
-                  type="button"
-                  className="count count-button"
-                  title="打开快捷键设置"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => openSettings("shortcuts")}
-                >
-                  {config.hotkey} 呼出 · {entries.length} 个入口
-                </button>
-              </>
-            )}
-          </footer>
+          <StatusBar
+            skillMode={skillMode}
+            skillsOpen={skillsOpen}
+            totalSkills={skillsView?.skills.length ?? 0}
+            visibleSkills={visibleSkills.length}
+            currentSkillGroup={currentSkillGroup}
+            notesOpen={notesOpen}
+            noteMode={noteMode}
+            noteCount={notes.length}
+            historyOpen={historyOpen}
+            pasteOnEnter={config.clipboard.pasteOnEnter}
+            clipCount={clips.length}
+            clipLimit={config.clipboard.limit}
+            fileActionsBlocked={fileActionsBlocked}
+            query={query}
+            entryCount={entries.length}
+            hotkey={config.hotkey}
+            onOpenShortcuts={() => openSettings("shortcuts")}
+          />
         </>
       )}
 
       {actionMenu && (
-        <div className="action-menu" role="menu" aria-label="更多操作">
-          {actionMenu.items.length > 0 && (
-            <p className="action-menu-title">操作</p>
-          )}
-          <ul>
-            {actionMenu.items.map((item, index) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={cx("action-item", index === actionMenu.index && "is-active", item.danger && "danger-text")}
-                  onMouseMove={() => {
-                    if (index !== actionMenu.index) setActionMenu({ ...actionMenu, index });
-                  }}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => void runAction(item)}
-                >
-                  <span>{item.label}</span>
-                  {item.hint && <kbd>{item.hint}</kbd>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <ActionMenu
+          menu={actionMenu}
+          onHover={(index) => {
+            if (index !== actionMenu.index) setActionMenu({ ...actionMenu, index });
+          }}
+          onRun={(item) => void runAction(item)}
+        />
       )}
 
       {overlay && (
         <Overlay
-          overlay={overlay}
+          overlay={
+            overlay.kind === "clip" ? { ...overlay, image: media.image } : overlay
+          }
           onToggleTodo={(line) => {
             if (overlay.kind !== "note") return;
             const note = notes.find((n) => n.id === overlay.id);
@@ -2088,14 +1679,21 @@ export function App() {
             }
           }}
           onCopyClean={(item) => void copyClean(item)}
+          onOpenQr={(text) => setOverlay({ kind: "qr", text, label: "二维码" })}
+          onOpenNoteQr={(noteId) => {
+            const note = notes.find((item) => item.id === noteId);
+            setOverlay({ kind: "qr", noteId, label: note ? noteTitle(note) : "二维码" });
+          }}
+          onCopyText={(text) => {
+            void api.copyQrText(text).catch(() => undefined);
+          }}
           onSubmit={(copy) => {
             if (overlay.kind === "clip") {
               if (copy) void copyClean(overlay.item);
               else void pasteClip(overlay.item);
-            } else if (copy) {
-              void copyNote(overlay.id);
-            } else {
-              void pasteNote(overlay.id);
+            } else if (overlay.kind === "note") {
+              if (copy) void copyNote(overlay.id);
+              else void pasteNote(overlay.id);
             }
           }}
           onClose={() => setOverlay(null)}
@@ -2112,18 +1710,3 @@ export const VIEW_LABEL: Record<View, string> = {
   notes: "便签",
   skills: "技能",
 };
-
-function EmptyFirst({ onAdd }: { onAdd: () => void }) {
-  return (
-    <div className="empty">
-      <p className="empty-title">正在带入系统里的程序</p>
-      <p className="empty-hint">
-        开始菜单、桌面、App Paths 和 Microsoft Store 应用会在后台自动加入，
-        通常几秒内完成；也可以直接手动添加。
-      </p>
-      <button type="button" className="button primary" onClick={onAdd}>
-        手动添加
-      </button>
-    </div>
-  );
-}

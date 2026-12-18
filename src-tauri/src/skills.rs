@@ -29,6 +29,27 @@ pub struct SkillItem {
     pub path: String,
     /// Absolute path of the skill folder.
     pub dir: String,
+    /// Category id from the sheet's layout ("c1", "docs", "other", ...).
+    #[serde(default)]
+    pub category: String,
+    /// Short badge shown before the name ("/grill-me", "红绿重构").
+    #[serde(default)]
+    pub tag: String,
+    /// One-line summary; the frontmatter description when the layout has none.
+    #[serde(default)]
+    pub short: String,
+    /// Longer sentence for the expanded sheet.
+    #[serde(default)]
+    pub detail: String,
+    /// Extra search aliases (e.g. Chinese command words).
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// True when the skill is passive/merged and should fold out of active views.
+    #[serde(default)]
+    pub passive: bool,
+    /// Sort key inside the category.
+    #[serde(default)]
+    pub order: i32,
 }
 
 /// A skill folder that exists on this machine.
@@ -46,6 +67,7 @@ pub fn default_roots() -> Vec<(PathBuf, &'static str)> {
     };
     vec![
         (home.join(".agents").join("skills"), "用户技能"),
+        (home.join(".dsh").join("skills"), "DSH 技能"),
         (home.join(".zcode").join("skills"), "ZCode 技能"),
     ]
 }
@@ -119,6 +141,14 @@ pub fn read_skill(file: &Path, plugin: Option<String>) -> Option<SkillItem> {
         plugin,
         path: file.display().to_string(),
         dir: dir.display().to_string(),
+        // Filled in by `SkillCache::list`, which owns the layout.
+        category: String::new(),
+        tag: String::new(),
+        short: String::new(),
+        detail: String::new(),
+        aliases: Vec::new(),
+        passive: false,
+        order: 0,
     })
 }
 
@@ -215,16 +245,47 @@ impl SkillCache {
     }
 
     /// All skills, from the cache when it is fresh and `force` is false.
-    pub fn list(&self, roots: &[(PathBuf, &'static str)], force: bool) -> Vec<SkillItem> {
+    ///
+    /// The layout is applied on top of every result (including the cached
+    /// ones), so editing `skills-layout.json` and asking for a refresh is
+    /// enough to re-group the sheet without a restart.
+    pub fn list(
+        &self,
+        roots: &[(PathBuf, &'static str)],
+        layout: &crate::skill_layout::SkillLayout,
+        force: bool,
+    ) -> Vec<SkillItem> {
         let mut inner = self.inner.lock().unwrap();
-        if let Some((at, items)) = inner.as_ref() {
-            if !force && at.elapsed() < STALE {
-                return items.clone();
+        let fresh = inner
+            .as_ref()
+            .filter(|(at, _)| !force && at.elapsed() < STALE);
+        let mut items = match fresh {
+            Some((_, items)) => items.clone(),
+            None => {
+                let mut seen = std::collections::HashSet::new();
+                let mut scanned: Vec<SkillItem> = roots
+                    .iter()
+                    .flat_map(|(root, _)| scan_root(root))
+                    .filter(|item| seen.insert((item.name.clone(), item.plugin.clone())))
+                    .collect();
+                scanned.sort_by(|a, b| a.name.cmp(&b.name).then(a.plugin.cmp(&b.plugin)));
+                *inner = Some((Instant::now(), scanned.clone()));
+                scanned
             }
+        };
+        drop(inner);
+        for item in &mut items {
+            let entry = crate::skill_layout::entry_for(layout, &item.name, &item.description);
+            item.category = entry.category.unwrap_or_else(|| crate::skill_layout::OTHER.to_string());
+            item.tag = entry.tag.unwrap_or_default();
+            item.short = entry
+                .short
+                .unwrap_or_else(|| crate::skill_layout::fallback_short(&item.name, &item.description));
+            item.detail = entry.detail.unwrap_or_else(|| item.description.clone());
+            item.aliases = entry.aliases.unwrap_or_default();
+            item.passive = entry.passive.unwrap_or(false);
+            item.order = entry.order.unwrap_or(999);
         }
-        let mut items: Vec<SkillItem> = roots.iter().flat_map(|(root, _)| scan_root(root)).collect();
-        items.sort_by(|a, b| a.name.cmp(&b.name).then(a.plugin.cmp(&b.plugin)));
-        *inner = Some((Instant::now(), items.clone()));
         items
     }
 
@@ -312,10 +373,10 @@ mod tests {
         write_skill(&root, "a", "---\nname: alpha\ndescription: A.\n---\n");
         let cache = SkillCache::new();
         let roots = vec![(root.clone(), "test")];
-        assert_eq!(cache.list(&roots, false).len(), 1);
+        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), false).len(), 1);
         write_skill(&root, "b", "---\nname: beta\ndescription: B.\n---\n");
-        assert_eq!(cache.list(&roots, false).len(), 1, "fresh cache is reused");
-        assert_eq!(cache.list(&roots, true).len(), 2, "force rescans");
+        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), false).len(), 1, "fresh cache is reused");
+        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), true).len(), 2, "force rescans");
         assert_eq!(cache.roots(&roots).len(), 1);
         let _ = fs::remove_dir_all(&root);
     }

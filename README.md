@@ -23,17 +23,22 @@ npm run tauri build -- --bundles nsis   # 生成安装包与 exe
 
 - 默认热键 `Ctrl+Alt+Space`（被占用时自动降级到 `Ctrl+Alt+Shift+Space` 并在顶栏提示）。
 - 直达热键：设置 →「快捷键」里可给剪贴板 / 便签 / 技能各录一个组合键，按下即直接打开对应视图；留空即关闭，默认全关。
-- 顶栏页签：启动 / 剪贴板 / 便签 / 技能，`Tab` / `Shift+Tab` 循环。
-- 搜索框前缀：`n ` 记便签（回车保存）、`c ` 跳到剪贴板搜索、`s ` 搜技能。
+- 启动页顶部有两行固定常用区（2×5 格）：只放 `Ctrl+P` 置顶的程序，按使用次数排，最多 10 个。启动页未输入时按 `Alt+1` 至 `Alt+9` 启动前九格，`Alt+0` 启动第十格；悬停格子右上角 `×` 可取消置顶。空位保留占位，首个空位点一下打开入口管理。未输入时列表不再重复显示这些置顶项；一旦输入查询则照常全量搜索。
+- 视图靠输入调用，不用顶栏页签：直接输入 `剪贴板历史` / `快捷便签` / `Skills 速查` 回车即可进入对应视图（也可键入其关键词，如 `剪贴板`、`便签`、`技能`）；`Esc` 先回到启动视图，再按才隐藏窗口。
+- 启动页默认只搜启动入口和启动相关命令，不混入便签、剪贴板历史或技能。搜索框前缀：`n ` 记便签（回车保存）、`c ` 跳到剪贴板搜索、`s ` 搜技能（回车进入技能页并定位到该项）、`qr ` 把后面的文字生成二维码、`f ` 用 Everything 查全盘文件（显式查询时会提示正在搜索、无结果、查询失败或缺少 `es.exe`）。
+- 技能页按用途分组，可直接点「复制」或「打开」；「编辑分类」只维护 QuickLaunch 的本地分类文件，不修改原始 `SKILL.md`。顶栏图钉可让窗口在失焦时保持打开。
 - 内联计算器：输入 `128*24`、`0xff`、`50%`、10/13 位时间戳即可，首行出结果，回车复制。
-- 快捷链接：网址/程序入口的目标里写 `{query}`，输入「入口名 + 空格 + 内容」回车即带参打开。
+- 快捷链接：网址/程序入口的目标里写 `{query}`，输入「入口名或关键词 + 空格 + 内容」回车即带参打开。匹配最长的完整词组；例如同时配置 `gh` 和 `gh issue` 时，`gh issue 123` 把 `123` 传给后者。
 - `Ctrl+K`（或空输入时 `→`）打开当前行的更多操作；列表内 `E` 编辑便签、`Space` 预览、`Ctrl+P` 置顶、`Del` 删除。
 
 ## 数据与日志
 
 | 内容 | 常规模式 | 便携模式（`QL_PORTABLE=1`） |
 | --- | --- | --- |
-| 配置 `launcher.json`（安装版） | `%APPDATA%\dev.local.quicklaunch\` | exe 旁边的 `data\` |
+| 启动配置 `launcher.json` | `%APPDATA%\dev.local.quicklaunch\` | exe 同目录 |
+| 配置历史备份 `config-backups\`（最近 5 份） | 与 `launcher.json` 同目录 | exe 同目录 |
+| 应用设置 `app-settings.json`（文件夹打开方式、Everything 豁免） | `%LOCALAPPDATA%\dev.local.quicklaunch\` | exe 旁边的 `data\` |
+| 技能分类 `skills-layout.json` | 与 `launcher.json` 同目录 | exe 同目录 |
 | 剪贴板 `clipboard.json` + 图片 | `%LOCALAPPDATA%\dev.local.quicklaunch\` | exe 旁边的 `data\` |
 | 便签 `notes.json` | 同上 | 同上 |
 | 图标缓存 | `%LOCALAPPDATA%\dev.local.quicklaunch\icons\` | exe 旁边的 `data\icons\` |

@@ -15,12 +15,32 @@ export interface LauncherEntry {
 
 export type DefaultView = "search" | "history";
 
+/** The four top-level views; typed input and Tab cycle through them. */
+export type View = "search" | "history" | "notes" | "skills";
+
+/** A short success/error notice shown above the list. */
+export interface Feedback {
+  kind: "error" | "info";
+  text: string;
+}
+
+/** One action offered for the selected row (Ctrl+K menu). */
+export interface ActionItem {
+  id: string;
+  label: string;
+  hint?: string;
+  danger?: boolean;
+  run: () => void | Promise<void>;
+}
+
 export interface ClipboardSettings {
   enabled: boolean;
   history: boolean;
   defaultView: DefaultView;
   pasteOnEnter: boolean;
   limit: number;
+  /** Unpinned images kept; the oldest are dropped first, before text. */
+  imageLimit: number;
   /** Days after which an unpinned item is dropped (0 = never). */
   retentionDays: number;
   ignoredApps: string[];
@@ -37,10 +57,30 @@ export interface DirectHotkeys {
 
 export interface LauncherConfig {
   schemaVersion: 1;
+  revision: number;
   hotkey: string;
   entries: LauncherEntry[];
   clipboard: ClipboardSettings;
   directHotkeys: DirectHotkeys;
+}
+
+export interface ConfigBackupList {
+  /** Current launcher revision when this list was read (not a backup's revision). */
+  revision: number;
+  backups: { id: string; revision: number; createdAt: number }[];
+}
+
+export interface RestoreConfigBackup {
+  id: string;
+  expectedRevision: number;
+}
+
+export interface DataInfo {
+  portable: boolean;
+  portableWarning: boolean;
+  configDir: string;
+  portableDir: string;
+  dataDir: string;
 }
 
 export interface LoadResult {
@@ -89,13 +129,19 @@ export interface ClipItem {
   files?: string[];
 }
 
-export interface ClipboardView {
-  settings: ClipboardSettings;
+export interface ClipboardSnapshot {
+  revision: number;
   items: ClipItem[];
+}
+
+export interface ClipboardView extends ClipboardSnapshot {
+  settings: ClipboardSettings;
   /** Folder holding clipboard.json / clipboard-images, shown in settings. */
   path: string;
-  /** PNG data URLs keyed by item id (only when requested). */
-  images: Record<string, string>;
+  /** 96px row thumbnails as data URLs, keyed by item id. */
+  thumbs: Record<string, string>;
+  /** File names of the full-size pictures, read on demand by the overlay. */
+  imageFiles: Record<string, string>;
   paused: boolean;
   /** Seconds left of the user's "pause recording" (0: not paused). */
   privacyRemaining: number;
@@ -149,6 +195,7 @@ export interface NotesView {
   broken: boolean;
   /** Optional Markdown mirror folder configured in settings. */
   markdownDir: string;
+  markdownWarning: string | null;
 }
 
 // ----- secondary actions ---------------------------------------------------
@@ -193,6 +240,20 @@ export interface SkillItem {
   /** Absolute path of SKILL.md. */
   path: string;
   dir: string;
+  /** Category id from the sheet's layout ("c1", "docs", "other", …). */
+  category: string;
+  /** Short badge shown before the name ("/grill-me", "红绿重构"). */
+  tag: string;
+  /** One-line summary for the column. */
+  short: string;
+  /** Longer sentence for the expanded sheet. */
+  detail: string;
+  /** Extra search aliases (e.g. Chinese command words). */
+  aliases?: string[];
+  /** Passive or merged skill: folded out of default active browsing, still searchable. */
+  passive?: boolean;
+  /** Sort key inside the category; lower comes first. */
+  order: number;
 }
 
 export interface SkillRoot {
@@ -200,13 +261,42 @@ export interface SkillRoot {
   label: string;
 }
 
+/** One board column: a coloured heading with its skills. */
+export interface SkillCategory {
+  id: string;
+  title: string;
+  /** Accent of the column's rule and title. */
+  color: string;
+  /** Tinted background of the count badge. */
+  background: string;
+}
+
 export interface SkillsView {
   skills: SkillItem[];
   /** Folders that exist on this machine. */
   roots: SkillRoot[];
+  /** Board columns, in display order. */
+  categories: SkillCategory[];
+  /** The hand-editable `skills-layout.json`, for "编辑分类". */
+  layoutPath: string;
 }
 
 // ----- web search fallback ------------------------------------------------
+
+/** Which program opens folders and files (system association or Arke). */
+export type FolderOpener = "system" | "arke";
+
+export interface AppSettings {
+  folderOpener: FolderOpener;
+  /** Path fragments filtered from Everything results; null/undefined = built-in list. */
+  everythingExempt?: string[] | null;
+}
+
+export interface AppSettingsView {
+  settings: AppSettings;
+  /** Arke is installed, so the switch is worth offering. */
+  arkeInstalled: boolean;
+}
 
 export type SearchEngine = "bing" | "google" | "baidu" | "ddg" | "custom";
 
@@ -220,4 +310,35 @@ export interface SearchFallback {
 export interface SearchFallbackView {
   settings: SearchFallback;
   engines: [SearchEngine, string][];
+}
+
+// ----- QR codes -------------------------------------------------------------
+
+export type QrEcc = "l" | "m";
+
+/** A generated QR code: the matrix (row-major "0"/"1") and its metadata. */
+export interface QrResult {
+  /** Modules per side (no quiet zone). */
+  size: number;
+  /** QR version 1..40. */
+  version: number;
+  ecc: QrEcc;
+  /** `size * size` digits, row-major, "1" = dark. */
+  modules: string;
+  /** UTF-8 byte length of the encoded text. */
+  bytes: number;
+  /** The text actually encoded (note snippets expanded). */
+  text: string;
+}
+
+// ----- Everything bridge ----------------------------------------------------
+
+/** One file hit from Everything's es.exe. */
+export interface FileHit {
+  path: string;
+  name: string;
+  /** Bytes; 0 when unknown. */
+  size: number;
+  /** Unix milliseconds; 0 when unknown. */
+  modified: number;
 }

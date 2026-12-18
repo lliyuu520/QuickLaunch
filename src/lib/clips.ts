@@ -1,4 +1,10 @@
-import type { ClipItem } from "./types";
+import type { ClipboardSnapshot, ClipItem } from "./types";
+
+export const EMPTY_CLIP_SNAPSHOT: ClipboardSnapshot = { revision: -1, items: [] };
+
+export function latestClipSnapshot(current: ClipboardSnapshot, next: ClipboardSnapshot): ClipboardSnapshot {
+  return next.revision > current.revision ? next : current;
+}
 
 export type ClipFilter = "all" | "text" | "image" | "pinned";
 
@@ -143,6 +149,17 @@ if (import.meta.vitest) {
     source: "snippingtool.exe",
     imageSource: "clipboard",
     ...over,
+  });
+
+  it("keeps a deletion or clear when an older capture or command reply arrives late", () => {
+    const first = { revision: 0, items: [image("photo")] };
+    const added = { revision: 1, items: [text("note", "saved"), ...first.items] };
+    const deleted = { revision: 2, items: [added.items[0]] };
+    const cleared = { revision: 3, items: [] };
+    expect([first, added, deleted, added, first].reduce(latestClipSnapshot, EMPTY_CLIP_SNAPSHOT)).toBe(deleted);
+    expect([cleared, deleted, added].reduce(latestClipSnapshot, first)).toBe(cleared);
+    expect(latestClipSnapshot(EMPTY_CLIP_SNAPSHOT, first)).toBe(first);
+    expect(latestClipSnapshot(first, { ...first })).toBe(first);
   });
 
   describe("filterClips", () => {

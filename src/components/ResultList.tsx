@@ -1,10 +1,11 @@
-import { useEffect, useRef, type ReactElement } from "react";
-import type { LauncherEntry, NoteItem, SkillItem } from "../lib/types";
+import { useLayoutEffect, type ReactElement } from "react";
+import type { FileHit, LauncherEntry, NoteItem, SkillItem } from "../lib/types";
 import { KIND_LABEL } from "../lib/types";
 import { cx } from "../lib/dom";
 import { calcRowText, noteRowText, rowDomId, type ListRow } from "../lib/commands";
 import { Highlight } from "./Highlight";
 import { GLYPHS } from "./KindGlyph";
+import { useVisibleRows } from "./VisibleRows";
 
 const COMMON = {
   viewBox: "0 0 24 24",
@@ -49,6 +50,28 @@ const SEARCH_GLYPH: ReactElement = (
   </svg>
 );
 
+const FILE_GLYPH: ReactElement = (
+  <svg {...COMMON}>
+    <path d="M6 3.5h8l4 4v13H6z" />
+    <path d="M14 3.5v4h4" />
+  </svg>
+);
+
+const QR_GLYPH: ReactElement = (
+  <svg {...COMMON}>
+    <rect x="4" y="4" width="6" height="6" rx="0.8" />
+    <rect x="14" y="4" width="6" height="6" rx="0.8" />
+    <rect x="4" y="14" width="6" height="6" rx="0.8" />
+    <path d="M14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2z" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const PIN_GLYPH: ReactElement = (
+  <svg {...COMMON}>
+    <path d="M9 3.5h6M10 3.5v5l-2.5 3.5h9L14 8.5v-5M12 12v8.5" />
+  </svg>
+);
+
 const SYSTEM_GLYPH: ReactElement = (
   <svg {...COMMON}>
     <rect x="3.5" y="5" width="17" height="11" rx="1.5" />
@@ -63,19 +86,18 @@ interface Props {
   activeIndex: number;
   onHover: (index: number) => void;
   onActivate: (row: ListRow) => void;
+  /** Pins or unpins a program straight from its row. */
+  onTogglePin?: (entry: LauncherEntry) => void;
 }
 
-export function ResultList({ rows, icons, query, activeIndex, onHover, onActivate }: Props) {
-  const listRef = useRef<HTMLUListElement>(null);
-
-  useEffect(() => {
-    const node = listRef.current?.children[activeIndex] as HTMLElement | undefined;
-    node?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, rows]);
+export function ResultList({ rows, icons, query, activeIndex, onHover, onActivate, onTogglePin }: Props) {
+  // Two single-line labels (14px + 12px at 1.45), padding and borders.
+  const { listProps, size, revealActive, renderRows } = useVisibleRows(rows, activeIndex, 55.7, "parent");
+  useLayoutEffect(revealActive, [revealActive, activeIndex, rows]);
 
   return (
-    <ul className="results" ref={listRef} role="listbox" aria-label="搜索结果">
-      {rows.map((row, index) => {
+    <ul className="results" {...listProps} role="listbox" aria-label="搜索结果">
+      {renderRows((row, index) => {
         const active = index === activeIndex;
         return (
           <li
@@ -83,6 +105,8 @@ export function ResultList({ rows, icons, query, activeIndex, onHover, onActivat
             id={rowDomId(row)}
             role="option"
             aria-selected={active}
+            aria-posinset={size ? index + 1 : undefined}
+            aria-setsize={size}
             className={cx("result", active && "is-active")}
             onMouseMove={() => {
               if (index !== activeIndex) onHover(index);
@@ -106,12 +130,22 @@ export function ResultList({ rows, icons, query, activeIndex, onHover, onActivat
               <CalcRow row={row} />
             ) : row.type === "quicklink" ? (
               <QuicklinkRow row={row} />
+            ) : row.type === "qr" ? (
+              <QrRow row={row} />
+            ) : row.type === "file" ? (
+              <FileRow hit={row.hit} query={query} />
             ) : row.type === "search" ? (
               <SearchRow row={row} />
             ) : row.type === "clip" ? (
               <ClipRow row={row} query={query} />
             ) : (
-              <EntryRow entry={row.entry} icon={icons[row.entry.id]} query={query} />
+              <EntryRow
+                entry={row.entry}
+                icon={icons[row.entry.id]}
+                query={query}
+                active={active}
+                onTogglePin={onTogglePin}
+              />
             )}
           </li>
         );
@@ -221,6 +255,39 @@ function QuicklinkRow({ row }: { row: Extract<ListRow, { type: "quicklink" }> })
   );
 }
 
+function QrRow({ row }: { row: Extract<ListRow, { type: "qr" }> }) {
+  return (
+    <>
+      <span className="result-icon is-command">{QR_GLYPH}</span>
+      <span className="result-main">
+        <span className="result-name">生成二维码</span>
+        <span className="result-sub">{row.text}</span>
+      </span>
+      <span className="result-meta">
+        <span className="kind">二维码</span>
+      </span>
+    </>
+  );
+}
+
+function FileRow({ hit, query }: { hit: FileHit; query: string }) {
+  const dir = hit.path.slice(0, Math.max(0, hit.path.length - hit.name.length - 1));
+  return (
+    <>
+      <span className="result-icon is-command">{FILE_GLYPH}</span>
+      <span className="result-main">
+        <span className="result-name">
+          <Highlight text={hit.name} query={query} />
+        </span>
+        <span className="result-sub">{dir}</span>
+      </span>
+      <span className="result-meta">
+        <span className="kind">文件</span>
+      </span>
+    </>
+  );
+}
+
 function SearchRow({ row }: { row: Extract<ListRow, { type: "search" }> }) {
   return (
     <>
@@ -290,10 +357,14 @@ function EntryRow({
   entry,
   icon,
   query,
+  active,
+  onTogglePin,
 }: {
   entry: LauncherEntry;
   icon: string | null | undefined;
   query: string;
+  active: boolean;
+  onTogglePin?: (entry: LauncherEntry) => void;
 }) {
   const hitKeyword = hitKeywordFor(entry, query);
   return (
@@ -311,7 +382,48 @@ function EntryRow({
         {entry.pinned && <span className="badge">置顶</span>}
         {hitKeyword && <span className="kind is-hit">关键词 {hitKeyword}</span>}
         <span className="kind">{KIND_LABEL[entry.kind]}</span>
+        {onTogglePin && (active || entry.pinned) && (
+          <button
+            type="button"
+            className={cx("pin-button", entry.pinned && "is-on")}
+            title={entry.pinned ? "取消置顶（Ctrl+P）" : "置顶，排到最上面（Ctrl+P）"}
+            aria-label={entry.pinned ? `取消置顶 ${entry.name}` : `置顶 ${entry.name}`}
+            aria-pressed={entry.pinned}
+            tabIndex={-1}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              // The row click launches the program; this is a pin, not a launch.
+              event.stopPropagation();
+              onTogglePin(entry);
+            }}
+          >
+            {PIN_GLYPH}
+          </button>
+        )}
       </span>
     </>
   );
+}
+
+if (import.meta.vitest) {
+  const { it, expect } = import.meta.vitest;
+
+  it("keeps the active descendant and its neighbours without mounting every launch result", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const rows = Array.from({ length: 500 }, (_, i): ListRow => ({
+      type: "entry",
+      entry: { id: String(i), kind: "program", name: `App ${i}`, target: "app.exe", keywords: [], pinned: false, useCount: 0 },
+    }));
+    const render = (rows: ListRow[], activeIndex: number) => renderToStaticMarkup(
+      <ResultList rows={rows} icons={{}} query="" activeIndex={activeIndex} onHover={() => {}} onActivate={() => {}} />,
+    );
+    const options = render(rows, 499).match(/<li [^>]*role="option"[^>]*>/g) ?? [];
+    expect(options.length).toBeLessThan(50);
+    expect(options.at(-2)).toContain('id="result-498"');
+    expect(options.at(-1)).toContain('id="result-499"');
+    expect(options.at(-1)).toContain('aria-selected="true"');
+    expect(options.at(-1)).toContain('aria-posinset="500"');
+    expect(options.at(-1)).toContain('aria-setsize="500"');
+    expect(render(rows.slice(0, 12), 0).match(/role="option"/g)).toHaveLength(12);
+  });
 }

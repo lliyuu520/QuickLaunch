@@ -2,11 +2,11 @@ import data from "./pinyin-data.json";
 
 // Generated from pypinyin 0.55.0 (MIT), see /pypinyin-LICENSE.txt.
 const readings = data.split(" ");
-const names = new WeakMap<{ name: string }, string[][]>();
+const names = new WeakMap<{ name: string }, { name: string; parts: string[][] }>();
 
 function pinyinParts(entry: { name: string }): string[][] {
   const cached = names.get(entry);
-  if (cached) return cached;
+  if (cached?.name === entry.name) return cached.parts;
 
   let hasHan = false;
   const aliases: string[][] = [];
@@ -20,7 +20,7 @@ function pinyinParts(entry: { name: string }): string[][] {
     }
   }
   const parts = hasHan ? aliases : [];
-  names.set(entry, parts);
+  names.set(entry, { name: entry.name, parts });
   return parts;
 }
 

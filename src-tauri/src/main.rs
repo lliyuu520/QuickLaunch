@@ -4,14 +4,20 @@ mod clipboard;
 mod commands;
 mod config;
 mod discover;
+mod everything;
 mod launch;
 mod notes;
+mod paths;
+mod qr;
 mod shell;
+mod skill_layout;
 mod skills;
+mod storage;
 mod sys_cmd;
 mod win;
 mod win_clip;
 
+use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 
 use tauri::{Emitter, Manager, RunEvent};
@@ -24,52 +30,50 @@ pub static LOG_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 
 
+pub const RESTART_FLAG: &str = "--quicklaunch-restart";
+
+pub struct RestartState {
+    pub portable: bool,
+    pub pending: AtomicBool,
+}
+
 fn main() {
     // Portable mode keeps everything next to the executable; used for testing
     // and for running from a USB stick. It also gets its own instance name so
     // it can run beside the installed copy. When the folder is not writable
     // the app falls back to AppData.
-    let mut portable_dir = std::env::var_os("QL_PORTABLE").map(|_| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_default()
-    });
-    if let Some(dir) = &portable_dir {
-        match std::fs::create_dir_all(dir.join("data")) {
-            Ok(()) => {}
-            Err(_) => {
-                eprintln!("portable folder {} is not writable; using AppData", dir.display());
-                portable_dir = None;
+    let portable = std::env::var_os("QL_PORTABLE").and_then(|_| {
+        let exe = std::env::current_exe().ok()?;
+        match paths::AppPaths::for_portable_exe(&exe) {
+            Ok(found) => Some(found),
+            Err(e) => {
+                eprintln!("portable folder is not usable ({e}); using AppData");
+                None
             }
         }
-    }
+    });
 
-    let instance_name = if portable_dir.is_some() {
+    let instance_name = if portable.is_some() {
         "QuickLaunch.SingleInstance.Portable"
     } else {
         "QuickLaunch.SingleInstance"
     };
 
-    // The handle must stay alive for the whole process, otherwise the mutex is
-    // released and a second copy would start.
-    let _instance = match win::acquire_single_instance(instance_name) {
-        Some(guard) => guard,
-        // Another copy is already running; it owns the hotkey and tray.
-        None => return,
+    // Keep the mutex through Tauri exit, which releases the global hotkeys.
+    // Only a replacement process waits for the previous instance to go away.
+    let replacement = std::env::args_os().nth(1).is_some_and(|arg| arg == RESTART_FLAG);
+    let Some(_instance) = win::acquire_instance_for_start(instance_name, replacement) else {
+        return;
     };
 
     // Diagnostics go to launcher.log next to the config.
     {
-        let log_dir = portable_dir
-            .clone()
-            .map(|dir| dir.join("launcher.log"))
-            .or_else(|| {
-                std::env::var_os("APPDATA")
-                    .map(std::path::PathBuf::from)
-                    .map(|dir| dir.join("dev.local.quicklaunch").join("launcher.log"))
-            });
-        if let Some(path) = log_dir {
+        let log_file = portable.as_ref().map(|found| found.log.clone()).or_else(|| {
+            std::env::var_os("APPDATA")
+                .map(std::path::PathBuf::from)
+                .map(|dir| dir.join("dev.local.quicklaunch").join("launcher.log"))
+        });
+        if let Some(path) = log_file {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -93,10 +97,13 @@ fn main() {
             commands::load_config,
             commands::save_config,
             commands::reset_config,
+            commands::list_config_backups,
+            commands::restore_config_backup,
             commands::launch_entry,
             commands::load_icons,
             commands::rescan_entries,
             commands::hide_window,
+            commands::set_view_height,
             commands::set_panel_open,
             commands::set_interacting,
             commands::autostart_status,
@@ -106,6 +113,8 @@ fn main() {
             commands::pick_path,
             commands::log_event,
             commands::clipboard_view,
+            commands::clipboard_current,
+            commands::clip_thumbnail,
             commands::set_clipboard_paused,
             commands::set_clipboard_privacy_pause,
             commands::set_clipboard_history,
@@ -116,6 +125,7 @@ fn main() {
             commands::paste_clip,
             commands::paste_text,
             commands::clipboard_actions,
+            commands::clip_image_file,
             commands::notes_view,
             commands::upsert_note,
             commands::toggle_note_pin,
@@ -125,6 +135,13 @@ fn main() {
             commands::capture_note,
             commands::clip_to_note,
             commands::toggle_note_checkbox,
+            commands::everything_search,
+            commands::open_file,
+            commands::build_qr,
+            commands::build_note_qr,
+            commands::copy_qr_text,
+            commands::copy_qr_image,
+            commands::save_qr_png,
             commands::advanced_launch,
             commands::open_clip_target,
             commands::reveal_clip_files,
@@ -132,17 +149,20 @@ fn main() {
             commands::restart_app,
             commands::run_system_command,
             commands::skills_view,
-            commands::refresh_skills,
+            commands::open_skill_layout,
             commands::open_skill,
             commands::search_fallback,
             commands::set_search_fallback,
             commands::web_search,
+            commands::app_settings,
+            commands::set_app_settings,
         ])
         .setup(move |app| {
+            app.manage(RestartState { portable: portable.is_some(), pending: AtomicBool::new(false) });
             // Setup runs on its own thread: a panic there (a corrupt config,
             // COM failing, an unwritable folder) is logged instead of killing
             // the process, which would leave no window and no tray at all.
-            setup_isolated(app.handle().clone(), portable_dir.clone(), run_setup);
+            setup_isolated(app.handle().clone(), portable.clone(), run_setup);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -167,13 +187,13 @@ fn main() {
 /// leave the user with an invisible, dead app.
 fn setup_isolated(
     handle: tauri::AppHandle,
-    portable_dir: Option<std::path::PathBuf>,
-    job: impl FnOnce(tauri::AppHandle, Option<std::path::PathBuf>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
+    portable: Option<paths::AppPaths>,
+    job: impl FnOnce(tauri::AppHandle, Option<paths::AppPaths>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
 ) {
     let spawn = std::thread::Builder::new()
         .name("quicklaunch-setup".into())
         .spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(handle, portable_dir)));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(handle, portable)));
             match result {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => eprintln!("setup failed: {e}"),
@@ -189,27 +209,24 @@ fn setup_isolated(
 /// in it can be caught (see `setup_isolated`).
 fn run_setup(
     app: tauri::AppHandle,
-    portable_dir: Option<std::path::PathBuf>,
+    portable: Option<paths::AppPaths>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let handle = app.clone();
-    let config_dir = match &portable_dir {
-        Some(dir) => dir.clone(),
-        None => app.path().app_config_dir()?,
+    let paths = match portable {
+        Some(found) => found,
+        None => paths::AppPaths::installed(
+            app.path().app_config_dir()?,
+            app.path().app_local_data_dir().ok(),
+            app.path().app_cache_dir().ok(),
+        ),
     };
-    std::fs::create_dir_all(&config_dir)?;
+    std::fs::create_dir_all(&paths.config)?;
     shell::log_line("setup start");
 
-    let icon_dir = match &portable_dir {
-        Some(dir) => dir.join("cache").join("icons"),
-        None => app
-            .path()
-            .app_cache_dir()
-            .unwrap_or_else(|_| config_dir.join("cache"))
-            .join("icons"),
-    };
-    app.manage(IconCache::new(icon_dir));
-    app.manage(Store::new(&config_dir));
+    app.manage(IconCache::new(paths.icons.clone()));
+    app.manage(Store::new(&paths.config));
+    app.manage(paths.clone());
 
     // The hotkey is registered before the window exists so a fast
     // press right after launch cannot land on a missing window.
@@ -219,15 +236,15 @@ fn run_setup(
     match hotkey.apply(&spec) {
         Ok(h) => {
             shell::log_line(&format!("hotkey '{spec}' registered id={}", h.id()));
-            // `apply` already synced them; this covers a config whose direct
-            // hotkeys were added while the main one stayed the same.
-            hotkey.sync_directs();
+
         }
         Err(e) => {
             shell::log_line(&format!("initial hotkey '{spec}' failed: {e}"));
             hotkey.register_fallback();
+
         }
     }
+    hotkey.sync_directs();
     app.manage(std::sync::Arc::new(hotkey));
     app.manage(skills::SkillCache::new());
 
@@ -237,15 +254,8 @@ fn run_setup(
     // exists.
     {
         let store = app.state::<Store>();
-        let data_dir = match &portable_dir {
-            Some(dir) => dir.join("data"),
-            None => app
-                .path()
-                .app_local_data_dir()
-                .unwrap_or_else(|_| config_dir.join("data")),
-        };
-        clipboard::init(&data_dir);
-        notes::init(&data_dir);
+        clipboard::init(&paths.data);
+        notes::init(&paths.data);
         notes::set_markdown_dir(&store.snapshot().clipboard.notes_dir);
         if clipboard::store().is_broken() {
             shell::log_line("clipboard history file was unreadable; kept as .broken");
@@ -270,9 +280,12 @@ fn run_setup(
             // A day-old cache is refreshed once in the background, so
             // apps installed since the last scan appear without a click.
             let stale = commands::discovery_cache_is_stale(&import_handle);
-            let added = commands::auto_import(&import_handle, &store, stale);
-            if added > 0 {
-                let _ = import_handle.emit_to(shell::MAIN_WINDOW, "launcher://entries-imported", added);
+            match commands::auto_import(&import_handle, &store, stale) {
+                Ok(added) if added > 0 => {
+                    let _ = import_handle.emit_to(shell::MAIN_WINDOW, "launcher://entries-imported", added);
+                }
+                Ok(_) => {}
+                Err(e) => shell::log_line(&format!("auto-import failed: {e}")),
             }
         });
     }
@@ -284,7 +297,7 @@ fn run_setup(
 fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     tauri::WebviewWindowBuilder::new(app, shell::MAIN_WINDOW, tauri::WebviewUrl::App("index.html".into()))
         .title("QuickLaunch")
-        .inner_size(shell::MAIN_WIDTH, 420.0)
+        .inner_size(shell::MAIN_WIDTH, shell::SEARCH_HEIGHT)
         .decorations(false)
         .transparent(false)
         .shadow(true)

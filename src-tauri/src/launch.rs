@@ -10,10 +10,35 @@ use std::time::UNIX_EPOCH;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::commands::{store_settings, FolderOpener};
 use crate::config::{EntryKind, LauncherEntry};
 use crate::win;
 
 const ICON_MAX_EDGE: u32 = 96;
+
+/// Where the Arke file manager may be installed; the first one that exists is
+/// used. A per-machine install is the common case, the per-user one is what
+/// another installer layout would use.
+const ARKE_CANDIDATES: [&str; 2] = [
+    r"C:\Program Files\Arke\arke.exe",
+    r"C:\Program Files (x86)\Arke\arke.exe",
+];
+
+fn arke_exe() -> Option<PathBuf> {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let user = PathBuf::from(local)
+            .join("Programs")
+            .join("Arke")
+            .join("arke.exe");
+        if user.exists() {
+            return Some(user);
+        }
+    }
+    ARKE_CANDIDATES
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.exists())
+}
 
 pub fn launch(app: &AppHandle, entry: &LauncherEntry) -> Result<(), String> {
     match entry.kind {
@@ -21,17 +46,38 @@ pub fn launch(app: &AppHandle, entry: &LauncherEntry) -> Result<(), String> {
             .opener()
             .open_url(entry.target.clone(), None::<&str>)
             .map_err(|e| format!("无法打开网址：{e}")),
-        EntryKind::Folder | EntryKind::File => {
-            let path = Path::new(&entry.target);
-            if !path.exists() {
-                return Err(format!("目标不存在：{}", entry.target));
-            }
-            app.opener()
-                .open_path(entry.target.clone(), None::<&str>)
-                .map_err(|e| format!("无法打开：{e}"))
-        }
+        EntryKind::Folder | EntryKind::File => open_path(app, entry),
         EntryKind::Program => launch_program(entry),
     }
+}
+
+/// Folders and files go to the system association unless settings say
+/// otherwise; with Arke, a file opens in its folder with the file selected.
+pub fn open_path(app: &AppHandle, entry: &LauncherEntry) -> Result<(), String> {
+    let path = Path::new(&entry.target);
+    if !path.exists() {
+        return Err(format!("目标不存在：{}", entry.target));
+    }
+    match store_settings(app).folder_opener {
+        FolderOpener::Arke => arke_open(path),
+        _ => app
+            .opener()            .open_path(entry.target.clone(), None::<&str>)
+            .map_err(|e| format!("无法打开：{e}")),
+    }
+}
+
+fn arke_open(path: &Path) -> Result<(), String> {
+    let arke = arke_exe().ok_or("没有找到 Arke（C:\\Program Files\\Arke\\arke.exe）")?;
+    let mut cmd = Command::new(&arke);
+    // A file path opens its folder with the file selected.
+    cmd.arg(path);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法用 Arke 打开：{e}"))
+}
+
+pub fn arke_installed() -> bool {
+    arke_exe().is_some()
 }
 
 /// Secondary actions the UI offers for an entry (Ctrl+K / context menu).
@@ -55,7 +101,7 @@ pub fn reveal_files(paths: &[String]) -> Result<(), String> {
 
 /// Secondary actions on clipboard text that are not file paths: `action` is
 /// "open-url" or "reveal" and `target` is the text the backend itself matched.
-pub fn run_clip_action(action: &str, target: &str) -> Result<(), String> {
+pub fn run_clip_action(app: &AppHandle, action: &str, target: &str) -> Result<(), String> {
     match action {
         "open-url" => tauri_plugin_opener::open_url(target, None::<&str>)
             .map_err(|e| format!("无法打开网址：{e}")),
@@ -65,8 +111,11 @@ pub fn run_clip_action(action: &str, target: &str) -> Result<(), String> {
                 return Err(format!("路径不存在：{target}"));
             }
             if path.is_dir() {
-                tauri_plugin_opener::open_path(target, None::<&str>)
-                    .map_err(|e| format!("无法打开：{e}"))
+                match store_settings(app).folder_opener {
+                    FolderOpener::Arke => arke_open(path),
+                    FolderOpener::System => tauri_plugin_opener::open_path(target, None::<&str>)
+                        .map_err(|e| format!("无法打开：{e}")),
+                }
             } else {
                 win::reveal_in_explorer(target)
             }
@@ -125,7 +174,15 @@ fn launch_program(entry: &LauncherEntry) -> Result<(), String> {
         .filter(|w| !w.trim().is_empty())
         .map(PathBuf::from)
         .or_else(|| target.parent().map(Path::to_path_buf));
-    spawn(cmd, workdir.as_deref())
+    match spawn(cmd, workdir.as_deref()) {
+        // The program's manifest asks for admin rights, so a plain CreateProcess
+        // is refused with ERROR_ELEVATION_REQUIRED (740). Retry through the
+        // `runas` verb so Windows shows the UAC prompt instead of failing.
+        Err(e) if e.contains("740") => {
+            win::shell_execute_admin(&entry.target, entry.arguments.as_deref())
+        }
+        other => other,
+    }
 }
 
 fn is_app_user_model_id(target: &str) -> bool {

@@ -1,0 +1,407 @@
+{
+  "categories": [
+    {
+      "id": "top",
+      "title": "00 · 常用主动"
+    },
+    {
+      "id": "dev",
+      "title": "01 · 研发与工单"
+    },
+    {
+      "id": "ops",
+      "title": "02 · 专项与笔记"
+    },
+    {
+      "id": "growth",
+      "title": "03 · 成长与求职"
+    }
+  ],
+  "curated": {
+    "grilling": {
+      "category": "top",
+      "tag": "盘一下",
+      "short": "决策树拷问需求边界",
+      "detail": "按决策树逐轮拷问需求与边界，达成共识前不写码",
+      "aliases": ["盘一下", "拷问", "打磨方案", "grill-me"],
+      "order": 10
+    },
+    "review": {
+      "category": "top",
+      "tag": "审一下",
+      "short": "规范+需求+安全三轴审",
+      "detail": "规范 + 需求 + 正确性安全三轴综合审查（日常首选）",
+      "aliases": ["审一下", "代码审查", "审查"],
+      "order": 20
+    },
+    "correct": {
+      "category": "top",
+      "tag": "做防呆",
+      "short": "把纠偏固化为类型/Lint",
+      "detail": "按架构→类型→Lint→测试把重复错误固化防呆",
+      "aliases": ["做防呆", "防呆", "错题固化", "踩坑"],
+      "order": 30
+    },
+    "interrogate": {
+      "category": "top",
+      "tag": "挑刺",
+      "short": "对抗挑刺且只留实证",
+      "detail": "多视角对抗拆解改动或方案，仅保留跑出实证的问题",
+      "aliases": ["挑刺", "压测", "对抗审查", "找盲点"],
+      "order": 40
+    },
+    "tdd": {
+      "category": "top",
+      "tag": "TDD",
+      "short": "围绕接口/Seam 红绿重构",
+      "detail": "围绕公开接口与商定 Seam 进行测试驱动开发",
+      "aliases": ["先写测试", "红绿重构", "测试驱动"],
+      "order": 50
+    },
+    "how": {
+      "category": "top",
+      "tag": "讲源码",
+      "short": "摸清调用链与分层归属",
+      "detail": "走查老代码调用链、运行流向与模块分层归属",
+      "aliases": ["讲讲怎么跑的", "代码导读", "代码走查", "源码理解"],
+      "order": 60
+    },
+    "handoff": {
+      "category": "top",
+      "tag": "交接",
+      "short": "跨会话浓缩进度交接",
+      "detail": "上下文快满或切换窗口时浓缩生成交接文档",
+      "aliases": ["交接", "切会话", "跨会话"],
+      "order": 70
+    },
+    "archify": {
+      "category": "top",
+      "tag": "画图",
+      "short": "生成可交互 HTML 架构图",
+      "detail": "生成带源码溯源、明暗主题与导出功能的交互式架构图/一页讲解（按需唤起）",
+      "aliases": ["画图", "做成一页讲解", "架构图", "讲解页"],
+      "order": 80
+    },
+    "setup-matt-pocock-skills": {
+      "category": "dev",
+      "tag": "每库一次",
+      "short": "新库配 Tracker 与标签",
+      "detail": "配 Tracker/标签/文档目录（大项目开工初始化一次）",
+      "aliases": ["初始化", "tracker", "配工单"],
+      "order": 10
+    },
+    "to-spec": {
+      "category": "dev",
+      "tag": "重流程",
+      "short": "汇总结论产出 Spec",
+      "detail": "不再追问，汇总对话结论产出 Spec 发到 Tracker",
+      "aliases": ["转成spec", "写spec", "规格"],
+      "order": 20
+    },
+    "to-tickets": {
+      "category": "dev",
+      "tag": "重流程",
+      "short": "拆带依赖垂直切片工单",
+      "detail": "把 Spec 拆成带阻塞依赖关系的工单任务图",
+      "aliases": ["拆工单", "拆票", "垂直切片"],
+      "order": 30
+    },
+    "implement": {
+      "category": "dev",
+      "tag": "按需实现",
+      "short": "按方案串联 TDD 实现",
+      "detail": "按方案或工单实施，串联 TDD 与审查",
+      "aliases": ["按工单实现", "执行工单", "实现"],
+      "order": 40
+    },
+    "wayfinder": {
+      "category": "dev",
+      "tag": "重流程",
+      "short": "跨会话大项目决策地图",
+      "detail": "跨多会话大项目建决策地图，逐题拍板去迷雾",
+      "aliases": ["决策地图", "大项目规划"],
+      "order": 50
+    },
+    "grill-with-docs": {
+      "category": "dev",
+      "tag": "联动文档",
+      "short": "访谈并写术语表与 ADR",
+      "detail": "边访谈边沉淀 GLOSSARY.md 领域术语与 ADR",
+      "aliases": ["写ADR", "术语表访谈"],
+      "order": 60
+    },
+    "to-questionnaire": {
+      "category": "dev",
+      "tag": "生成问卷",
+      "short": "待他人拍板项转问卷",
+      "detail": "把需他人拍板的未知决策整理成结构化问卷",
+      "aliases": ["问卷", "拍板清单"],
+      "order": 70
+    },
+    "triage": {
+      "category": "dev",
+      "tag": "Issue分诊",
+      "short": "Issue/PR 分诊出 Brief",
+      "detail": "对 Issue / 外部 PR 分诊核实并生成可执行 Brief",
+      "aliases": ["分诊", "处理issue"],
+      "order": 80
+    },
+    "improve-codebase-architecture": {
+      "category": "dev",
+      "tag": "架构体检",
+      "short": "扫浅模块出 HTML 报告",
+      "detail": "扫描代码库浅模块摩擦点并输出可视化 HTML 报告",
+      "aliases": ["架构体检", "重构机会", "扫架构"],
+      "order": 90
+    },
+    "prototype": {
+      "category": "dev",
+      "tag": "验证手感",
+      "short": "一次性原型验逻辑/UI",
+      "detail": "写一次性抛弃式原型，快速验证状态逻辑或 UI",
+      "aliases": ["原型", "试手感"],
+      "order": 100
+    },
+    "archify-pr": {
+      "category": "dev",
+      "tag": "PR图解",
+      "short": "分支/PR 变更可视化讲解",
+      "detail": "用架构图、时序图或状态流转图可视化讲解 Git 分支/PR/MR 改动",
+      "aliases": ["PR图", "变更图"],
+      "order": 110
+    },
+    "wizard": {
+      "category": "dev",
+      "tag": "交互脚本",
+      "short": "交互脚本带人工配后台",
+      "detail": "生成交互式 Bash 向导，带人工完成配密钥/后台",
+      "aliases": ["引导脚本", "向导脚本"],
+      "order": 120
+    },
+    "research": {
+      "category": "dev",
+      "tag": "后台调研",
+      "short": "子代理查一手文档落盘",
+      "detail": "派子代理查一手官方文档/源码并带出处落盘",
+      "aliases": ["调研", "查文档"],
+      "order": 130
+    },
+    "pr": {
+      "category": "dev",
+      "tag": "PR模板",
+      "short": "按模板写清晰 PR 描述",
+      "detail": "按结构化模板编写清晰、可核对的 PR 描述",
+      "aliases": ["写PR", "PR描述"],
+      "order": 140
+    },
+    "retro": {
+      "category": "dev",
+      "tag": "会话复盘",
+      "short": "任务后复盘环境与规则",
+      "detail": "任务结束后复盘流程、规则或提示词改进点",
+      "aliases": ["复盘", "回顾"],
+      "order": 150
+    },
+    "diagnosing-bugs": {
+      "category": "dev",
+      "tag": "被动·排障",
+      "short": "疑难 Bug 先查根因再改",
+      "detail": "复杂 Bug 或性能退化先定位根因，不对症状打补丁（正常描述问题自动触发）",
+      "aliases": ["排障", "查Bug", "根因定位"],
+      "passive": true,
+      "order": 210
+    },
+    "security-review": {
+      "category": "dev",
+      "tag": "被动·安全",
+      "short": "注入/鉴权/密钥安全审计",
+      "detail": "针对注入、鉴权、XSS、密钥与敏感逻辑安全审计（高危改动自动叠加）",
+      "aliases": ["安全审查", "安全审计"],
+      "passive": true,
+      "order": 220
+    },
+    "codebase-design": {
+      "category": "dev",
+      "tag": "被动·设计",
+      "short": "深模块接口与 Seam 设计",
+      "detail": "深模块接口设计原则、隐藏细节与接缝 Seam",
+      "aliases": ["深模块", "模块设计"],
+      "passive": true,
+      "order": 230
+    },
+    "domain-modeling": {
+      "category": "dev",
+      "tag": "被动·建模",
+      "short": "领域建模维护术语/ADR",
+      "detail": "锤炼业务领域模型，编写与更新 GLOSSARY 及 ADR",
+      "aliases": ["领域建模", "术语表"],
+      "passive": true,
+      "order": 240
+    },
+    "code-review": {
+      "category": "dev",
+      "tag": "已合并→review",
+      "short": "规范+需求双轴并行审",
+      "detail": "Standards + Spec 双轴并行子代理审查（日常审查默认走 review）",
+      "aliases": ["双轴审查"],
+      "passive": true,
+      "order": 250
+    },
+    "implement-spec": {
+      "category": "dev",
+      "tag": "已合并→implement",
+      "short": "按工单图并行推进分支",
+      "detail": "按 Spec+Ticket 依赖图派子代理推进到集成分支（日常默认走 implement）",
+      "aliases": ["并行推进"],
+      "passive": true,
+      "order": 260
+    },
+    "antigravity-delegate": {
+      "category": "ops",
+      "tag": "DSH/ZCode",
+      "short": "调 agy 无头二审/深析",
+      "detail": "在 DSH / ZCode 中调用官方 agy -p 无头模式做二审/深析",
+      "aliases": ["调agy", "二审"],
+      "order": 10
+    },
+    "obsidian-markdown": {
+      "category": "ops",
+      "tag": "笔记语法",
+      "short": "双链/Callout/属性写作",
+      "detail": "双链、Callout、Frontmatter 属性与嵌入语法写作",
+      "aliases": ["写笔记", "obsidian"],
+      "order": 20
+    },
+    "obsidian-cli": {
+      "category": "ops",
+      "tag": "静默CLI",
+      "short": "静默 CLI 查改笔记属性",
+      "detail": "Obsidian 运行时通过静默 CLI 查改笔记与属性",
+      "aliases": ["查笔记", "笔记CLI"],
+      "order": 30
+    },
+    "mermaid-visualizer": {
+      "category": "ops",
+      "tag": "Mermaid",
+      "short": "文本转 Mermaid 架构图",
+      "detail": "文本转专业 Mermaid 架构图/流程图/时序图",
+      "aliases": ["流程图", "时序图"],
+      "order": 40
+    },
+    "excalidraw-diagram": {
+      "category": "ops",
+      "tag": "手绘图",
+      "short": "生成 Excalidraw 手绘图",
+      "detail": "生成 Excalidraw 手绘风图表（支持动画顺序）",
+      "aliases": ["手绘图", "白板图"],
+      "order": 50
+    },
+    "json-canvas": {
+      "category": "ops",
+      "tag": "Canvas",
+      "short": "生成 .canvas 白板导图",
+      "detail": "生成与编辑 Obsidian .canvas 白板节点导图",
+      "aliases": ["白板", "导图"],
+      "order": 60
+    },
+    "ui-ux-pro-max": {
+      "category": "ops",
+      "tag": "被动·UI",
+      "short": "UI 配色/字体/交互规范",
+      "detail": "UI/UX 设计系统、行业配色、字体搭配与交互规范（做界面时自动触发）",
+      "aliases": ["UI设计", "美化界面", "配色"],
+      "passive": true,
+      "order": 210
+    },
+    "ops-runbook": {
+      "category": "ops",
+      "tag": "被动·运维",
+      "short": "部署/重启/白名单排障",
+      "detail": "部署闭环、重启五步、云安全组白名单与连通排障（提运维需求自动触发）",
+      "aliases": ["部署", "重启", "运维", "白名单"],
+      "passive": true,
+      "order": 220
+    },
+    "writing-for-agents": {
+      "category": "ops",
+      "tag": "被动·写规则",
+      "short": "编写与瘦身 AGENTS/Skill",
+      "detail": "编写与瘦身 AGENTS.md / SKILL.md（指针与渐进披露）",
+      "aliases": ["写规则", "文档瘦身"],
+      "passive": true,
+      "order": 230
+    },
+    "job-match": {
+      "category": "growth",
+      "tag": "看JD",
+      "short": "对照 JD 分析适配与缺口",
+      "detail": "对照目标 JD 与经历区分已匹配、缺证据与真实缺口",
+      "aliases": ["JD匹配", "岗位匹配", "适配度"],
+      "order": 10
+    },
+    "great-resume": {
+      "category": "growth",
+      "tag": "改简历",
+      "short": "经历酥化与亮点提炼",
+      "detail": "按目标岗位重组真实经历、提炼亮点与 HR 开场白",
+      "aliases": ["简历提升", "经历酥化", "写简历"],
+      "order": 20
+    },
+    "make-resume": {
+      "category": "growth",
+      "tag": "出简历",
+      "short": "阿酥同款 HTML/PDF 简历",
+      "detail": "制作或复刻单栏高密度可编辑 HTML/PDF/LaTeX 简历",
+      "aliases": ["做简历", "阿酥同款", "导出PDF"],
+      "order": 30
+    },
+    "job-apply": {
+      "category": "growth",
+      "tag": "填网申",
+      "short": "浏览器读简历自动填网申",
+      "detail": "使用浏览器读取已确认简历，自动填写招聘网申表",
+      "aliases": ["网申", "自动填表"],
+      "order": 40
+    },
+    "project-guide": {
+      "category": "growth",
+      "tag": "项目面经",
+      "short": "仓库源码导学课与面经",
+      "detail": "基于本地仓库生成源码导学课程、理解题与面经",
+      "aliases": ["项目导学", "源码课程", "STAR面经"],
+      "order": 50
+    },
+    "evidence-recap": {
+      "category": "growth",
+      "tag": "证据链",
+      "short": "交付复盘为九段证据链",
+      "detail": "把 AI 编程对话与交付复盘为可核验九段证据链",
+      "aliases": ["交付复盘", "九段证据链"],
+      "order": 60
+    },
+    "interview": {
+      "category": "growth",
+      "tag": "模拟面",
+      "short": "提炼 Claim 模拟面试追问",
+      "detail": "提取简历 Claim 按轮次预测追问与弱项复练",
+      "aliases": ["模拟面试", "面试追问", "压力面"],
+      "order": 70
+    },
+    "offer": {
+      "category": "growth",
+      "tag": "谈薪/进度",
+      "short": "求职进度表与 Offer 对比",
+      "detail": "维护求职投递进度表 + 多 Offer 加权对比谈薪",
+      "aliases": ["秋招进度", "Offer对比", "谈薪"],
+      "order": 80
+    },
+    "contributor": {
+      "category": "growth",
+      "tag": "开源PR",
+      "short": "找匹配开源 Issue 提 PR",
+      "detail": "围绕目标栈找 GitHub 开源 Issue，评估并提 PR",
+      "aliases": ["开源贡献", "刷PR"],
+      "order": 90
+    }
+  }
+}

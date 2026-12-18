@@ -1,14 +1,37 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { BackButton } from "./BackButton";
+import { ConfigBackups } from "./ConfigBackups";
 import { HotkeyRecorder } from "./HotkeyRecorder";
-import type { ClipboardSettings, DirectHotkeys, LauncherEntry, SearchFallback } from "../lib/types";
+import type {
+  AppSettingsView,
+  ClipboardSettings,
+  DirectHotkeys,
+  FolderOpener,
+  LauncherEntry,
+  RestoreConfigBackup,
+  SearchFallback,
+} from "../lib/types";
 import { cx } from "../lib/dom";
 import { errorText } from "../lib/errors";
 import { GLYPHS } from "./KindGlyph";
 import { api } from "../lib/api";
 
 export type SettingsTab = "shortcuts" | "clipboard" | "notes" | "search" | "data" | "general";
+
+/** Built-in Everything exemptions (mirror of everything::DEFAULT_EXEMPT). */
+const DEFAULT_EXEMPT = [
+  "\\node_modules\\",
+  "\\target\\",
+  "\\.git\\",
+  "\\dist\\",
+  "\\.gradle\\",
+  "\\classes\\",
+  ".class",
+  "\\.obj\\",
+  "\\bin\\",
+  "\\obj\\",
+];
 
 const TABS: [SettingsTab, string][] = [
   ["shortcuts", "快捷键"],
@@ -45,8 +68,9 @@ interface DataProps {
   warning: boolean;
   /** Folder holding launcher.json. */
   configDir: string;
-  /** Root of the portable data folder (only in portable mode). */
-  portableDir: string;
+  /** Actual data root in either mode (not necessarily the executable folder). */
+  dataDir: string;
+  onRestore: (request: RestoreConfigBackup) => Promise<void>;
   /** True once the button started a new instance. */
   restarting: boolean;
   onRestart: () => Promise<void>;
@@ -56,6 +80,11 @@ interface SearchProps {
   /** Web-search fallback (kept in its own file, not launcher.json). */
   fallback: SearchFallback | null;
   onFallbackChange: (patch: Partial<SearchFallback>) => Promise<void>;
+  /** Which program opens folders: also kept outside launcher.json. */
+  appSettings: AppSettingsView | null;
+  onFolderOpenerChange: (opener: FolderOpener) => Promise<void>;
+  /** Everything 豁免路径片段；null = 用内置默认列表。 */
+  onEverythingExemptChange: (exempt: string[] | null) => Promise<void>;
 }
 
 interface NotesProps {
@@ -64,6 +93,7 @@ interface NotesProps {
   count: number;
   /** Optional Markdown folder beside notes.json (Obsidian / synced folders). */
   markdownDir: string;
+  markdownWarning: string | null;
   onMarkdownDirChange: (dir: string) => Promise<void>;
 }
 
@@ -417,6 +447,22 @@ function ClipboardSettings({
           <span className="hint">固定（Ctrl+P）的条目不计入上限。</span>
         </div>
         <div className="row">
+          <span className="label">图片保留条数</span>
+          <select
+            className="select"
+            value={clipboard.imageLimit}
+            disabled={!enabled}
+            onChange={(e) => void change({ imageLimit: Number(e.target.value) })}
+          >
+            {[10, 20, 30, 50, 100].map((value) => (
+              <option key={value} value={value}>
+                {value} 张
+              </option>
+            ))}
+          </select>
+          <span className="hint">截图占用空间大，超出时先删最旧的图片；文字不受影响。</span>
+        </div>
+        <div className="row">
           <span className="label">保留天数</span>
           <select
             className="select"
@@ -570,12 +616,28 @@ function GeneralSettings({
   );
 }
 
-function NotesSettings({ path, broken, count, markdownDir, onMarkdownDirChange }: NotesProps) {
+function NotesSettings({ path, broken, count, markdownDir, markdownWarning, onMarkdownDirChange }: NotesProps) {
   const { message, show } = useFlash();
+  const [changing, setChanging] = useState(false);
+  const pending = useRef<symbol | null>(null);
+  useEffect(() => () => { pending.current = null; }, []);
 
-  const pick = async () => {
-    const picked = await api.pickPath("folder");
-    if (picked) await onMarkdownDirChange(picked.path);
+  const changeDir = (pick: boolean) => {
+    if (pending.current) return;
+    const token = Symbol();
+    pending.current = token;
+    setChanging(true);
+    void show(async () => {
+      try {
+        const dir = pick ? (await api.pickPath("folder"))?.path : "";
+        if (dir !== undefined && pending.current === token) await onMarkdownDirChange(dir);
+      } finally {
+        if (pending.current === token) {
+          pending.current = null;
+          setChanging(false);
+        }
+      }
+    });
   };
 
   return (
@@ -600,28 +662,29 @@ function NotesSettings({ path, broken, count, markdownDir, onMarkdownDirChange }
       <section className="settings-section">
         <span className="label">Markdown 文件夹（可选）</span>
         <p className="hint">
-          指定一个文件夹后，每条便签会同时写成一个 .md 文件（带 Frontmatter），可以直接用 Obsidian、OneDrive 或 Git 同步；
-          notes.json 仍是唯一数据源。
+          Markdown 文件夹用于同步便签副本，可配合 Obsidian、OneDrive 或 Git 使用。notes.json 仍是唯一数据源。
         </p>
+        {markdownWarning && <p className="notice warn" role="alert">{markdownWarning}</p>}
         <div className="row">
           <span className="hint path-hint" title={markdownDir}>
             {markdownDir || "未启用"}
           </span>
           <span className="spacer" />
-          <button type="button" className="button small" onClick={() => void show(pick, "已导出便签到所选文件夹")}>
+          <button type="button" className="button small" disabled={changing} onClick={() => changeDir(true)}>
             {markdownDir ? "更换文件夹" : "选择文件夹"}
           </button>
           {markdownDir && (
             <button
               type="button"
               className="button ghost small"
-              onClick={() => void show(() => onMarkdownDirChange(""), "已关闭 Markdown 导出")}
+              disabled={changing}
+              onClick={() => changeDir(false)}
             >
               关闭
             </button>
           )}
         </div>
-        <p className="hint">只写入以 ql-id 标记的文件，删除便签时会一并删除对应文件。</p>
+        <p className="hint">遇到文件冲突时保留已有文件，请按提示检查同步目录。</p>
       </section>
     </>
   );
@@ -635,7 +698,7 @@ const ENGINES: [SearchFallback["engine"], string, string][] = [
   ["custom", "自定义", ""],
 ];
 
-function SearchSettings({ fallback, onFallbackChange }: SearchProps) {
+function SearchSettings({ fallback, onFallbackChange, appSettings, onFolderOpenerChange, onEverythingExemptChange }: SearchProps) {
   const { message, show } = useFlash();
   if (!fallback) return <p className="hint">正在读取设置…</p>;
   const template = ENGINES.find(([id]) => id === fallback.engine)?.[2] ?? "";
@@ -644,6 +707,25 @@ function SearchSettings({ fallback, onFallbackChange }: SearchProps) {
     <>
       <Message message={message} />
       <section className="settings-section is-first">
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={appSettings?.settings.folderOpener === "arke"}
+            onChange={(e) =>
+              void show(() => onFolderOpenerChange(e.target.checked ? "arke" : "system"))
+            }
+          />
+          <span>用 Arke 打开文件夹和文件</span>
+        </label>
+        <p className="hint">
+          {appSettings?.settings.folderOpener === "arke"
+            ? appSettings.arkeInstalled
+              ? "已强制使用 Arke：启动页与剪贴板里的文件夹、文件都交给 Arke 打开；文件会在所在文件夹中被选中。"
+              : "已设为使用 Arke，但没有找到 C:\\Program Files\\Arke\\arke.exe，打开时会提示。"
+            : "默认交给系统关联（资源管理器）。"}
+        </p>
+      </section>
+      <section className="settings-section">
         <label className="checkbox">
           <input
             type="checkbox"
@@ -693,6 +775,29 @@ function SearchSettings({ fallback, onFallbackChange }: SearchProps) {
       </section>
 
       <section className="settings-section">
+        <span className="label">Everything 搜索豁免</span>
+        <p className="hint">
+          输入 <kbd>f 关键词</kbd> 搜全盘文件时，路径里含这些片段的结果会被隐藏。每行一个，
+          不区分大小写；留空并保存即恢复默认（node_modules、target、.git、dist、.gradle、classes、.class、.obj、bin、obj）。
+        </p>
+        <textarea
+          className="textarea"
+          rows={4}
+          spellCheck={false}
+          value={(appSettings?.settings.everythingExempt ?? DEFAULT_EXEMPT).join("\n")}
+          onChange={(e) =>
+            void show(() => {
+              const lines = e.target.value
+                .split("\n")
+                .map((line) => line.trim())
+                .filter(Boolean);
+              return onEverythingExemptChange(lines.length ? lines : null);
+            })
+          }
+        />
+      </section>
+
+      <section className="settings-section">
         <span className="label">快捷链接</span>
         <p className="hint">
           网址或程序入口的「目标」里写 {"{query}"} 就是一条快捷链接：在搜索框输入入口名加空格再加内容，
@@ -705,8 +810,10 @@ function SearchSettings({ fallback, onFallbackChange }: SearchProps) {
   );
 }
 
-function DataSettings({ portable, warning, configDir, portableDir, restarting, onRestart }: DataProps) {
+function DataSettings({ portable, warning, configDir, dataDir, restarting, onRestart, onRestore }: DataProps) {
   const { message, show } = useFlash();
+  // Until data_info answers both paths are empty; don't claim "normal mode".
+  const loading = !configDir && !dataDir;
   return (
     <>
       <Message message={message} />
@@ -715,26 +822,36 @@ function DataSettings({ portable, warning, configDir, portableDir, restarting, o
           <input type="checkbox" checked={portable} disabled />
           <span>便携模式（QL_PORTABLE=1）</span>
         </label>
-        <p className="hint">
-          {portable
-            ? "便携模式下，配置、剪贴板历史、便签、图标缓存和 WebView 数据都放在 exe 旁边的 data 文件夹，可以整体拷走。"
-            : "常规模式：配置在用户的 AppData 目录里，由安装程序管理。"}
-        </p>
+        {loading ? (
+          <p className="hint" role="status">正在读取数据位置…</p>
+        ) : (
+          <p className="hint">
+            {portable
+              ? "便携模式已启用，此实例使用下方显示的配置和数据位置。"
+              : "常规模式：配置在用户的 AppData 目录里，由安装程序管理。"}
+          </p>
+        )}
         {warning && (
           <p className="notice warn" role="alert">
             这个文件夹里同时有已安装版本的卸载程序和 data 数据。便携实例会共用它们；
             想完全隔离，请把程序解压到一个新文件夹再启动。
           </p>
         )}
-        <p className="hint path-hint" title={configDir}>
-          配置位置：{configDir}
-        </p>
-        {portable && (
-          <p className="hint path-hint" title={portableDir}>
-            便携数据：{portableDir}
-          </p>
+        {!loading && (
+          <>
+            <p className="hint path-hint" title={configDir}>
+              配置位置：{configDir}
+            </p>
+            {dataDir && (
+              <p className="hint path-hint" title={dataDir}>
+                数据位置：{dataDir}
+              </p>
+            )}
+          </>
         )}
       </section>
+
+      <ConfigBackups onRestore={onRestore} />
 
       <section className="settings-section">
         <span className="label">重启</span>
@@ -766,8 +883,8 @@ const HINTS: Record<SettingsTab, string> = {
   shortcuts: "改呼出快捷键，查看剪贴板里的按键",
   clipboard: "记录开关、上限、隐私与清理",
   notes: "便签存储与 Markdown 导出",
-  search: "网页搜索兜底与快捷链接",
-  data: "数据位置与便携模式",
+  search: "文件夹打开方式、网页搜索兜底与快捷链接",
+  data: "数据位置、配置备份与便携模式",
   general: "开机启动、入口与重新扫描",
 };
 
@@ -842,4 +959,43 @@ export function Settings({
       </footer>
     </div>
   );
+}
+
+if (import.meta.vitest) {
+  const { it, expect } = import.meta.vitest;
+
+  it("shows the backend Markdown conflict without promising every note was exported", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const props = {
+      path: "X:/storage/notes.json", broken: false, count: 2, markdownDir: "X:/mirror",
+      markdownWarning: "跳过已存在的同名文件", onMarkdownDirChange: async () => {},
+    };
+    const html = renderToStaticMarkup(<NotesSettings {...props} />);
+    expect(html).toContain(props.markdownWarning);
+    expect(html).not.toContain("每条便签会同时写成一个 .md 文件");
+  });
+
+  it("waits for data_info instead of treating unknown paths as normal mode", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const props = {
+      portable: false, warning: false, configDir: "", dataDir: "",
+      restarting: false, onRestart: async () => {}, onRestore: async () => {},
+    };
+    const html = renderToStaticMarkup(<DataSettings {...props} />);
+    expect(html).toContain("正在读取数据位置");
+    expect(html).not.toContain("常规模式：");
+    expect(html).toContain("仅启动配置，包括入口和快捷键；不包含便签或剪贴板内容");
+  });
+
+  it("shows the actual data root and limits backup recovery to launcher configuration", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const data = {
+      portable: true, warning: false, portableDir: "X:/program", configDir: "X:/storage/config",
+      dataDir: "X:/storage/data", restarting: false, onRestart: async () => {}, onRestore: async () => {},
+    };
+    const html = renderToStaticMarkup(<DataSettings {...data} />);
+    expect(html).toContain(data.dataDir);
+    expect(html).toContain(data.configDir);
+    expect(html).toContain("仅启动配置，包括入口和快捷键；不包含便签或剪贴板内容");
+  });
 }
