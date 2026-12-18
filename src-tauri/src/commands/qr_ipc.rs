@@ -79,7 +79,8 @@ pub async fn save_qr_png(
         .set_file_name("qr.png")
         .add_filter("PNG 图片", &["png"])
         .save_file(move |picked| {
-            let _ = tx.send(picked.and_then(|p| p.into_path().ok()));
+            // Sync callback: send() is async; try_send delivers immediately.
+            let _ = tx.try_send(picked.and_then(|p| p.into_path().ok()));
         });
     let Some(path) = rx.recv().await else {
         return Err("对话框意外关闭".to_string());

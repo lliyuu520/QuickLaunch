@@ -170,7 +170,11 @@ pub async fn pick_path(
                 is_dir,
             })
         });
-        let _ = tx.send(result);
+        // The picker callback is synchronous: `Sender::send` is async and an
+        // unpolled future would drop the value without sending, closing the
+        // channel (the old "对话框意外关闭" error). The bounded channel is empty,
+        // so try_send always succeeds while `rx` is still awaiting.
+        let _ = tx.try_send(result);
     };
     if kind == "folder" {
         dialog.pick_folder(move |p| handle(p));
