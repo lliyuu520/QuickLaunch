@@ -155,7 +155,7 @@ export function SkillsBoard({
               ? "支持技能名、中文口令（如 盘一下 / 审一下 / 防呆）和拼音首字母搜索。"
               : passiveCount > 0
                 ? `该分组有 ${passiveCount} 个被动/已合并技能已折叠，搜索框打字可直接命中。`
-                : "会读取 ~/.agents/skills、~/.dsh/skills、~/.zcode/skills 以及插件的 skills 目录里的 SKILL.md。"}
+                : "会读取 ~/.agents/skills、~/.dsh/skills、~/.zcode/skills 与插件的 skills 目录里的 SKILL.md；可 / 唤起的命令来自 ~/.zcode/commands。"}
           </p>
           {!searching && passiveCount > 0 && (
             <button type="button" className="button ghost small" onClick={onTogglePassive}>
@@ -194,7 +194,11 @@ export function SkillsBoard({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => onCopy(skill)}
                     onDoubleClick={() => onPaste(skill)}
-                    title={`单击复制 /${skill.name}，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`}
+                    title={
+                      skill.slash
+                        ? `单击复制 /${skill.slash}，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`
+                        : `被动技能：单击复制口令${skill.detail ? `\n${skill.detail}` : ""}`
+                    }
                   >
                     {showHotkeys && index < 9 && (
                       <span className="skill-hotkey" aria-hidden="true">
@@ -209,7 +213,8 @@ export function SkillsBoard({
                         <Highlight text={expanded ? skill.detail || skill.description : skill.short} query={query} />
                       </span>
                     </span>
-                    {skill.tag && <span className="skill-tag">{skill.tag}</span>}
+                    {skill.slash && <span className="skill-tag">/{skill.slash}</span>}
+                    {!skill.slash && skill.tag && <span className="skill-tag">{skill.tag}</span>}
                   </li>
                 ))}
               </ul>

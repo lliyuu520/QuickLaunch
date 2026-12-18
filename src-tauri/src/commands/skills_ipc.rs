@@ -33,8 +33,11 @@ pub async fn skills_view(app: AppHandle, force: bool) -> SkillsView {
         let store = handle.state::<Store>();
         let layout_dir = store.dir();
         let layout = skill_layout::load(layout_dir);
+        let commands = skills::commands_dir()
+            .map(|dir| skills::scan_commands(&dir))
+            .unwrap_or_default();
         SkillsView {
-            skills: cache.list(&roots, &layout, force),
+            skills: cache.list(&roots, &layout, force, &commands),
             roots: cache.roots(&roots),
             categories: skill_layout::categories(&layout),
             layout_path: skill_layout::layout_path(layout_dir).display().to_string(),
@@ -64,7 +67,7 @@ pub async fn open_skill_layout(app: AppHandle) -> Result<String, String> {
         let cache = handle.state::<skills::SkillCache>();
         let roots = skills::default_roots();
         let scanned: Vec<(String, String)> = cache
-            .list(&roots, &skill_layout::SkillLayout::default(), false)
+            .list(&roots, &skill_layout::SkillLayout::default(), false, &[])
             .into_iter()
             .map(|item| (item.name, item.description))
             .collect();

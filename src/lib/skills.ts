@@ -137,6 +137,7 @@ if (import.meta.vitest) {
     tag: "",
     aliases: [],
     passive: false,
+    slash: "",
     letter: "",
     dir: "",
     ...extra,

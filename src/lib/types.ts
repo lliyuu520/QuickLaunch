@@ -252,6 +252,9 @@ export interface SkillItem {
   aliases?: string[];
   /** Passive or merged skill: folded out of default active browsing, still searchable. */
   passive?: boolean;
+  /** Slash command that actually invokes this skill ("grill-me" for
+   * "grilling"); empty for passive-only skills with no `/name` of their own. */
+  slash: string;
   /** Sort key inside the category; lower comes first. */
   order: number;
 }

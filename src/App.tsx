@@ -901,17 +901,29 @@ export function App() {
     }
   }, []);
 
-  /** `/name` on the clipboard: what you type to invoke the skill. */
-  const copySkill = useCallback(async (skill: SkillItem) => {
-    await navigator.clipboard?.writeText(`/${skill.name}`);
-    setFeedback({ kind: "info", text: `已复制 /${skill.name}` });
+  /** The invocation word on the clipboard: `/grill-me` for an invocable
+   * skill, the Chinese command word (alias) for a passive one. */
+  const skillInvocation = useCallback((skill: SkillItem) => {
+    if (skill.slash) return `/${skill.slash}`;
+    return skill.aliases?.[0] ?? skill.name;
   }, []);
 
-  /** Pastes `/name` into the window the user came from. */
-  const pasteSkill = useCallback(async (skill: SkillItem) => {
-    void api.setClipboardPaused(true);
-    await api.pasteText(`/${skill.name}`);
-  }, []);
+  /** Enter: copy the invocation word; Ctrl+Enter: paste it into the window
+   * the user came from. */
+  const copySkill = useCallback(async (skill: SkillItem) => {
+    const word = skillInvocation(skill);
+    await navigator.clipboard?.writeText(word);
+    setFeedback({ kind: "info", text: `已复制 ${word}` });
+  }, [skillInvocation]);
+
+  /** Pastes the invocation word into the window the user came from. */
+  const pasteSkill = useCallback(
+    async (skill: SkillItem) => {
+      void api.setClipboardPaused(true);
+      await api.pasteText(skillInvocation(skill));
+    },
+    [skillInvocation],
+  );
 
   /** Copies a clipboard item found from the launch search. */
   const copyClipById = useCallback(async (id: string) => {
@@ -938,11 +950,11 @@ export function App() {
   }, []);
   const skillActionsFor = useCallback(
     (skill: SkillItem): ActionItem[] => [
-      { id: "copy", label: `复制 /${skill.name}`, hint: "Enter", run: () => copySkill(skill) },
+      { id: "copy", label: `复制 ${skillInvocation(skill)}`, hint: "Enter", run: () => copySkill(skill) },
       { id: "paste", label: "粘贴到原窗口", hint: "Ctrl+Enter", run: () => pasteSkill(skill) },
       { id: "open", label: "打开 SKILL.md", run: () => openSkill(skill) },
     ],
-    [copySkill, pasteSkill, openSkill],
+    [copySkill, pasteSkill, openSkill, skillInvocation],
   );
 
 

@@ -47,6 +47,11 @@ pub struct SkillItem {
     /// True when the skill is passive/merged and should fold out of active views.
     #[serde(default)]
     pub passive: bool,
+    /// Slash command that actually invokes this skill (e.g. "grill-me" for
+    /// "grilling"), from `~/.zcode/commands`. Empty for passive-only skills:
+    /// they are triggered by the agent hearing a command word, not by `/name`.
+    #[serde(default)]
+    pub slash: String,
     /// Sort key inside the category.
     #[serde(default)]
     pub order: i32,
@@ -70,6 +75,31 @@ pub fn default_roots() -> Vec<(PathBuf, &'static str)> {
         (home.join(".dsh").join("skills"), "DSH 技能"),
         (home.join(".zcode").join("skills"), "ZCode 技能"),
     ]
+}
+
+/// The slash-command folder the agent actually answers to (`/grill-me`, …).
+pub fn commands_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join(".zcode").join("commands"))
+}
+
+/// Names of the slash commands the user can actually type, from the
+/// frontmatter-free command files (`<name>.md`). Sorted for stable merging.
+pub fn scan_commands(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            name.strip_suffix(".md").map(str::to_string)
+        })
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort();
+    names
 }
 
 /// Every skill folder under a root: `<root>/<skill>/SKILL.md` plus the
@@ -148,6 +178,7 @@ pub fn read_skill(file: &Path, plugin: Option<String>) -> Option<SkillItem> {
         detail: String::new(),
         aliases: Vec::new(),
         passive: false,
+        slash: String::new(),
         order: 0,
     })
 }
@@ -254,6 +285,7 @@ impl SkillCache {
         roots: &[(PathBuf, &'static str)],
         layout: &crate::skill_layout::SkillLayout,
         force: bool,
+        commands: &[String],
     ) -> Vec<SkillItem> {
         let mut inner = self.inner.lock().unwrap();
         let fresh = inner
@@ -274,6 +306,11 @@ impl SkillCache {
             }
         };
         drop(inner);
+        // Slash commands the user can actually type. A command claims the
+        // skill sharing its name, or one that lists the command as an alias
+        // (`grill-me` -> `grilling`): that skill is invocable. Leftover
+        // commands become standalone cards; skills no command claims are
+        // passive - the agent hears a command word, there is no `/name`.
         for item in &mut items {
             let entry = crate::skill_layout::entry_for(layout, &item.name, &item.description);
             item.category = entry.category.unwrap_or_else(|| crate::skill_layout::OTHER.to_string());
@@ -283,8 +320,56 @@ impl SkillCache {
                 .unwrap_or_else(|| crate::skill_layout::fallback_short(&item.name, &item.description));
             item.detail = entry.detail.unwrap_or_else(|| item.description.clone());
             item.aliases = entry.aliases.unwrap_or_default();
-            item.passive = entry.passive.unwrap_or(false);
+            item.slash = commands
+                .iter()
+                .find(|command| **command == item.name || item.aliases.iter().any(|alias| alias == *command))
+                .cloned()
+                .unwrap_or_default();
+            // No `/command` claims this skill: it is passive-only (the agent
+            // hears a command word), so it folds out of active browsing.
+            item.passive = entry.passive.unwrap_or(false) || item.slash.is_empty();
             item.order = entry.order.unwrap_or(999);
+        }
+        let claimed: std::collections::BTreeSet<&str> = items
+            .iter()
+            .filter(|item| !item.slash.is_empty())
+            .map(|item| item.slash.as_str())
+            .collect();
+        let item_names: std::collections::BTreeSet<&str> =
+            items.iter().map(|item| item.name.as_str()).collect();
+        let leftover: Vec<&String> = commands
+            .iter()
+            .filter(|command| !claimed.contains(command.as_str()) && !item_names.contains(command.as_str()))
+            .collect();
+        for command in leftover {
+            let letter = command
+                .chars()
+                .next()
+                .map(|c| c.to_ascii_uppercase())
+                .filter(|c| c.is_ascii_alphabetic())
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "#".to_string());
+            let path = commands_dir()
+                .map(|dir| dir.join(format!("{command}.md")))
+                .unwrap_or_default()
+                .display()
+                .to_string();
+            items.push(SkillItem {
+                letter,
+                name: command.clone(),
+                description: format!("斜杠命令 /{command}"),
+                plugin: None,
+                path,
+                dir: String::new(),
+                category: crate::skill_layout::OTHER.to_string(),
+                tag: "命令".into(),
+                short: format!("/{command}"),
+                detail: format!("斜杠命令 /{command}（~/.zcode/commands，无 SKILL.md）"),
+                aliases: Vec::new(),
+                passive: false,
+                slash: command.clone(),
+                order: 998,
+            });
         }
         items
     }
@@ -373,11 +458,64 @@ mod tests {
         write_skill(&root, "a", "---\nname: alpha\ndescription: A.\n---\n");
         let cache = SkillCache::new();
         let roots = vec![(root.clone(), "test")];
-        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), false).len(), 1);
+        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), false, &[]).len(), 1);
         write_skill(&root, "b", "---\nname: beta\ndescription: B.\n---\n");
-        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), false).len(), 1, "fresh cache is reused");
-        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), true).len(), 2, "force rescans");
+        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), false, &[]).len(), 1, "fresh cache is reused");
+        assert_eq!(cache.list(&roots, &crate::skill_layout::SkillLayout::default(), true, &[]).len(), 2, "force rescans");
         assert_eq!(cache.roots(&roots).len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_commands_reads_command_files() {
+        let dir = temp_dir("commands");
+        fs::write(dir.join("grill-me.md"), "# grill\n").unwrap();
+        fs::write(dir.join("review.md"), "# review\n").unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        assert_eq!(scan_commands(&dir), ["grill-me", "review"]);
+        assert!(scan_commands(&dir.join("missing")).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Builds a layout whose only entry gives `grilling` the alias
+    /// `grill-me`, mirroring the built-in catalogue.
+    fn layout_with_alias() -> crate::skill_layout::SkillLayout {
+        let mut skills = std::collections::BTreeMap::new();
+        skills.insert(
+            "grilling".to_string(),
+            crate::skill_layout::SkillLayoutEntry {
+                aliases: Some(vec!["grill-me".to_string()]),
+                ..Default::default()
+            },
+        );
+        crate::skill_layout::SkillLayout {
+            skills,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn commands_mark_skills_invocable_and_rest_passive() {
+        let root = temp_dir("merge");
+        write_skill(&root, "grilling", "---\nname: grilling\ndescription: G.\n---\n");
+        write_skill(&root, "tdd", "---\nname: tdd\ndescription: T.\n---\n");
+
+        let cache = SkillCache::new();
+        let roots = vec![(root.clone(), "test")];
+        let commands = vec!["grill-me".to_string(), "to-spec".to_string()];
+        let items = cache.list(&roots, &layout_with_alias(), true, &commands);
+
+        let grilling = items.iter().find(|s| s.name == "grilling").unwrap();
+        assert_eq!(grilling.slash, "grill-me", "alias claims the command");
+        assert!(!grilling.passive, "invocable skill stays visible");
+        let tdd = items.iter().find(|s| s.name == "tdd").unwrap();
+        assert_eq!(tdd.slash, "", "no command claims tdd");
+        assert!(tdd.passive, "skill without a command folds away");
+        // The leftover command becomes its own card.
+        let to_spec = items.iter().find(|s| s.name == "to-spec").unwrap();
+        assert_eq!(to_spec.slash, "to-spec");
+        assert!(!to_spec.passive);
+        assert!(to_spec.path.ends_with("to-spec.md"));
         let _ = fs::remove_dir_all(&root);
     }
 }
