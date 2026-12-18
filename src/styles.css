@@ -386,8 +386,10 @@ textarea {
 .dock {
   flex: none;
   display: grid;
-  /* Five fixed slots per row; unused slots keep the space reserved. */
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  /* Five fixed slots per row; unused slots keep the space reserved.
+     Slots cap at 96px and the row centers, so programs sit close together. */
+  grid-template-columns: repeat(5, minmax(0, 96px));
+  justify-content: center;
   gap: 4px;
   padding: 6px 8px 4px;
   border-bottom: 1px solid var(--line);
