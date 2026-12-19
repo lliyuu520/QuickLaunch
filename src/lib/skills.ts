@@ -32,6 +32,12 @@ export function matchesSkillText(skill: SkillItem, query: string): boolean {
   );
 }
 
+/** The card's headline: the Chinese command word when the layout has one, the
+ * folder name otherwise. The folder name stays searchable and sits in the tooltip. */
+export function skillTitle(skill: SkillItem): string {
+  return skill.tag || skill.name;
+}
+
 export function visibleSkillGroup(view: SkillsView | null, group: string | null): string | null {
   if (!view) return group;
   return view.categories.some((category) => category.id === group) ? group : null;
@@ -178,10 +184,16 @@ if (import.meta.vitest) {
     ).toEqual([true, true, true, true]);
   });
 
+  it("titles a card by its Chinese tag, falling back to the folder name", () => {
+    expect(skillTitle(topOne)).toBe("盘一下");
+    expect(skillTitle(otherOne)).toBe("custom");
+  });
+
   it("searches across all groups including passive skills and matches Chinese aliases & pinyin", () => {
     expect(visibleSkillItems(view, "top", "排障")).toEqual([devPassive]);
     expect(visibleSkillItems(view, "top", "py")).toEqual([topOne]);
     expect(visibleSkillItems(view, "top", "panyixia")).toEqual([topOne]);
+    expect(visibleSkillItems(view, "top", "grilling")).toEqual([topOne]);
     expect(visibleSkillItems(view, "top", "中文摘要 详细")).toEqual([otherOne]);
     expect(hiddenPassiveCount(view, "dev", "排障")).toBe(0);
   });

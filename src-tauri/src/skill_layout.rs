@@ -38,7 +38,8 @@ pub struct SkillLayoutEntry {
     /// Category id; unknown ids fall back to "other".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    /// Short badge, e.g. "/grill-me" or "红绿重构".
+    /// Card title: the Chinese command word, e.g. "盘一下". Must stay unique
+    /// in the built-in catalogue so two cards never share a headline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     /// One-line summary shown in the column.
@@ -272,6 +273,16 @@ mod tests {
         let passive = entry_for(&layout, "diagnosing-bugs", "whatever");
         assert_eq!(passive.category.as_deref(), Some("dev"));
         assert_eq!(passive.passive, Some(true));
+    }
+
+    #[test]
+    fn built_in_titles_are_unique() {
+        let mut seen = BTreeSet::new();
+        for (name, entry) in &catalog().curated {
+            if let Some(tag) = &entry.tag {
+                assert!(seen.insert(tag), "{name} reuses the title {tag:?}");
+            }
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ import type { SkillItem, SkillsView } from "../lib/types";
 import { cx } from "../lib/dom";
 import { Highlight } from "./Highlight";
 
-import { DEFAULT_SKILL_GROUP, hiddenPassiveCount, skillColumns } from "../lib/skills";
+import { DEFAULT_SKILL_GROUP, hiddenPassiveCount, skillColumns, skillTitle } from "../lib/skills";
 
 interface Props {
   view: SkillsView | null;
@@ -16,7 +16,8 @@ interface Props {
   onTogglePassive: () => void;
   onGroup: (group: string | null) => void;
   onHover: (index: number) => void;
-  /** Enter: copy `/name` (or paste when Ctrl+Enter). */
+  /** Enter: copy the invocation word, `/command` or the Chinese command word
+   * (paste it into the previous window when Ctrl+Enter). */
   onCopy: (skill: SkillItem) => void;
   onPaste: (skill: SkillItem) => void;
   onRefresh: () => void;
@@ -194,13 +195,18 @@ export function SkillsBoard({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => onCopy(skill)}
                     onDoubleClick={() => onPaste(skill)}
-                    title={
+                    title={[
                       skill.passive
-                        ? `被动技能：单击复制口令${skill.detail ? `\n${skill.detail}` : ""}`
+                        ? "被动技能：单击复制口令"
                         : skill.slash
-                          ? `单击复制 /${skill.slash}，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`
-                          : `口令唤起：单击复制口令，双击粘贴${skill.detail ? `\n${skill.detail}` : ""}`
-                    }
+                          ? `单击复制 /${skill.slash}，双击粘贴`
+                          : "口令唤起：单击复制口令，双击粘贴",
+                      // The headline hides the folder name; keep it one hover away.
+                      skillTitle(skill) !== skill.name ? `技能目录：${skill.name}` : "",
+                      skill.detail,
+                    ]
+                      .filter(Boolean)
+                      .join("\n")}
                   >
                     {showHotkeys && index < 9 && (
                       <span className="skill-hotkey" aria-hidden="true">
@@ -209,14 +215,13 @@ export function SkillsBoard({
                     )}
                     <span className="skill-card-text">
                       <span className="skill-name">
-                        <Highlight text={skill.name} query={query} />
+                        <Highlight text={skillTitle(skill)} query={query} />
                       </span>
                       <span className="skill-desc">
                         <Highlight text={expanded ? skill.detail || skill.description : skill.short} query={query} />
                       </span>
                     </span>
                     {skill.slash && <span className="skill-tag">/{skill.slash}</span>}
-                    {!skill.slash && skill.tag && <span className="skill-tag">{skill.tag}</span>}
                   </li>
                 ))}
               </ul>
@@ -243,4 +248,74 @@ export function SkillsBoard({
       )}
     </div>
   );
+}
+
+if (import.meta.vitest) {
+  const { it, expect } = import.meta.vitest;
+
+  it("heads each card with its Chinese title, chips only /commands and keeps the folder name in the tooltip", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const skill = (extra: Partial<SkillItem>): SkillItem => ({
+      name: "grilling",
+      path: "p-grilling",
+      dir: "d",
+      category: "top",
+      order: 10,
+      letter: "G",
+      plugin: null,
+      description: "按决策树逐轮拷问需求与边界",
+      short: "决策树拷问需求边界",
+      detail: "达成共识前不写码",
+      tag: "盘一下",
+      aliases: ["盘一下", "拷问", "grill-me"],
+      passive: false,
+      slash: "",
+      ...extra,
+    });
+    const skills = [
+      skill({}),
+      skill({ name: "review", path: "p-review", tag: "审一下", slash: "review" }),
+      skill({ name: "my-tool", path: "p-tool", tag: "", category: "other", short: "未收录的技能" }),
+    ];
+    const view: SkillsView = {
+      skills,
+      roots: [],
+      categories: [
+        { id: "top", title: "00 · 常用主动", color: "", background: "" },
+        { id: "other", title: "其他 / 新增技能", color: "", background: "" },
+      ],
+      layoutPath: "",
+    };
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      <SkillsBoard
+        view={view}
+        loading={false}
+        query=""
+        group={null}
+        items={skills}
+        activeIndex={0}
+        showPassive={false}
+        onTogglePassive={noop}
+        onGroup={noop}
+        onHover={noop}
+        onCopy={noop}
+        onPaste={noop}
+        onRefresh={noop}
+        onEditLayout={noop}
+      />,
+    );
+    const cards = html.split("<li").slice(1);
+    expect(cards).toHaveLength(3);
+    // A command-word card: Chinese headline, no chip, folder name one hover away.
+    expect(cards[0]).toContain('<span class="skill-name">盘一下</span>');
+    expect(cards[0]).not.toContain("skill-tag");
+    expect(cards[0]).toContain("技能目录：grilling");
+    // A /command card keeps its chip; the command word is no longer repeated.
+    expect(cards[1]).toContain('<span class="skill-name">审一下</span>');
+    expect(cards[1]).toContain('<span class="skill-tag">/review</span>');
+    // A skill the layout does not describe is still titled by its folder name.
+    expect(cards[2]).toContain('<span class="skill-name">my-tool</span>');
+    expect(cards[2]).not.toContain("技能目录");
+  });
 }

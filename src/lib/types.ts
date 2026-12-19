@@ -242,7 +242,8 @@ export interface SkillItem {
   dir: string;
   /** Category id from the sheet's layout ("c1", "docs", "other", …). */
   category: string;
-  /** Short badge shown before the name ("/grill-me", "红绿重构"). */
+  /** Card title: the Chinese command word, or empty when the layout has none
+   * (the sheet then shows the folder name). */
   tag: string;
   /** One-line summary for the column. */
   short: string;

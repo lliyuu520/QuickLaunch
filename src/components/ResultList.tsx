@@ -3,6 +3,7 @@ import type { FileHit, LauncherEntry, NoteItem, SkillItem } from "../lib/types";
 import { KIND_LABEL } from "../lib/types";
 import { cx } from "../lib/dom";
 import { calcRowText, noteRowText, rowDomId, type ListRow } from "../lib/commands";
+import { skillTitle } from "../lib/skills";
 import { Highlight } from "./Highlight";
 import { GLYPHS } from "./KindGlyph";
 import { useVisibleRows } from "./VisibleRows";
@@ -210,7 +211,7 @@ function SkillRow({ skill, query }: { skill: SkillItem; query: string }) {
       <span className="result-icon is-command">{SKILLS_GLYPH}</span>
       <span className="result-main">
         <span className="result-name">
-          <Highlight text={skill.name} query={query} />
+          <Highlight text={skillTitle(skill)} query={query} />
         </span>
         <span className="result-sub">
           <Highlight text={skill.description || "（没有描述）"} query={query} />

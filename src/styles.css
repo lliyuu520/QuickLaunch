@@ -1874,8 +1874,8 @@ select.select {
   min-width: 0;
 }
 
-/* The name gets the width it needs (up to a point); the one-line summary
-   shrinks around it, since a half-shown folder name is the more confusing of
+/* The title gets the width it needs (up to a point); the one-line summary
+   shrinks around it, since a half-shown title is the more confusing of
    the two. */
 .skill-name {
   flex: 0 1 auto;

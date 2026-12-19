@@ -92,18 +92,18 @@
     },
     "to-spec": {
       "category": "dev",
-      "tag": "重流程",
+      "tag": "出 Spec",
       "short": "汇总结论产出 Spec",
       "detail": "不再追问，汇总对话结论产出 Spec 发到 Tracker",
-      "aliases": ["转成spec", "写spec", "规格"],
+      "aliases": ["转成spec", "写spec", "规格", "重流程"],
       "order": 20
     },
     "to-tickets": {
       "category": "dev",
-      "tag": "重流程",
+      "tag": "拆工单",
       "short": "拆带依赖垂直切片工单",
       "detail": "把 Spec 拆成带阻塞依赖关系的工单任务图",
-      "aliases": ["拆工单", "拆票", "垂直切片"],
+      "aliases": ["拆工单", "拆票", "垂直切片", "重流程"],
       "order": 30
     },
     "implement": {
@@ -116,10 +116,10 @@
     },
     "wayfinder": {
       "category": "dev",
-      "tag": "重流程",
+      "tag": "决策地图",
       "short": "跨会话大项目决策地图",
       "detail": "跨多会话大项目建决策地图，逐题拍板去迷雾",
-      "aliases": ["决策地图", "大项目规划"],
+      "aliases": ["决策地图", "大项目规划", "重流程"],
       "order": 50
     },
     "grill-with-docs": {
@@ -258,10 +258,10 @@
     },
     "antigravity-delegate": {
       "category": "ops",
-      "tag": "DSH/ZCode",
+      "tag": "交给 agy",
       "short": "调 agy 无头二审/深析",
       "detail": "在 DSH / ZCode 中调用官方 agy -p 无头模式做二审/深析",
-      "aliases": ["调agy", "二审"],
+      "aliases": ["交给agy", "调agy", "二审"],
       "order": 10
     },
     "obsidian-markdown": {

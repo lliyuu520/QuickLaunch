@@ -32,7 +32,8 @@ pub struct SkillItem {
     /// Category id from the sheet's layout ("c1", "docs", "other", ...).
     #[serde(default)]
     pub category: String,
-    /// Short badge shown before the name ("/grill-me", "红绿重构").
+    /// Card title: the Chinese command word from the layout; empty when the
+    /// layout has none (the sheet then shows the folder name).
     #[serde(default)]
     pub tag: String,
     /// One-line summary; the frontmatter description when the layout has none.
@@ -361,8 +362,9 @@ impl SkillCache {
                 path,
                 dir: String::new(),
                 category: crate::skill_layout::OTHER.to_string(),
-                tag: "命令".into(),
-                short: format!("/{command}"),
+                // No title of its own: the sheet shows the command name.
+                tag: String::new(),
+                short: "斜杠命令，无 SKILL.md".into(),
                 detail: format!("斜杠命令 /{command}（~/.zcode/commands，无 SKILL.md）"),
                 aliases: Vec::new(),
                 passive: false,
@@ -513,6 +515,7 @@ mod tests {
         // The leftover command becomes its own card.
         let to_spec = items.iter().find(|s| s.name == "to-spec").unwrap();
         assert_eq!(to_spec.slash, "to-spec");
+        assert!(to_spec.tag.is_empty(), "a bare command is titled by its name");
         assert!(!to_spec.passive);
         assert!(to_spec.path.ends_with("to-spec.md"));
         let _ = fs::remove_dir_all(&root);
