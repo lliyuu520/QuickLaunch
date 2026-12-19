@@ -16,21 +16,21 @@ const COMMON = {
   strokeLinejoin: "round" as const,
 };
 
-const CLIPBOARD_GLYPH: ReactElement = (
+export const CLIPBOARD_GLYPH: ReactElement = (
   <svg {...COMMON}>
     <rect x="5" y="4.5" width="14" height="15" rx="2" />
     <path d="M9 9.5h6M9 13h6M9 16.5h3" />
   </svg>
 );
 
-const NOTES_GLYPH: ReactElement = (
+export const NOTES_GLYPH: ReactElement = (
   <svg {...COMMON}>
     <path d="M6 3.5h8.5L19 8v12.5H6z" />
     <path d="M14 3.5V8h5M9 12h6M9 15.5h4" />
   </svg>
 );
 
-const SKILLS_GLYPH: ReactElement = (
+export const SKILLS_GLYPH: ReactElement = (
   <svg {...COMMON}>
     <path d="M12 3.5l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5-3.6-3.5 5-.7z" />
   </svg>
@@ -57,7 +57,7 @@ const FILE_GLYPH: ReactElement = (
   </svg>
 );
 
-const QR_GLYPH: ReactElement = (
+export const QR_GLYPH: ReactElement = (
   <svg {...COMMON}>
     <rect x="4" y="4" width="6" height="6" rx="0.8" />
     <rect x="14" y="4" width="6" height="6" rx="0.8" />

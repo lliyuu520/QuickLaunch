@@ -28,6 +28,21 @@ export function matchPrefix(query: string): { kind: "note" | "skill" | "clip"; t
   return null;
 }
 
+/** What the QR tile encodes: the text after an existing `qr ` prefix, or
+ * the whole search box when it holds plain text. Null when there is nothing
+ * to encode yet (empty box, or another prefix like `c ` owns the text), so
+ * the tile lets the user type the content instead. */
+export function qrTileContent(query: string): string | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const prefixed = QR_PREFIX.exec(query)?.[1].trim();
+  if (prefixed) return prefixed;
+  // A lone prefix word ("qr", "c") is a prefix waiting for its text - under
+  // a Chinese IME the space after it is swallowed - not content to encode.
+  if (/^(qr|[cnsf])$/i.test(trimmed) || matchPrefix(trimmed) || FILE_PREFIX.test(trimmed)) return null;
+  return trimmed;
+}
+
 /** A pasted web address, opened directly instead of searched for. */
 export function isWebUrl(text: string): boolean {
   return new RegExp("^https?://[^\\s]+\\.\\S+$", "i").test(text.trim());
@@ -51,6 +66,17 @@ if (import.meta.vitest) {
     expect(matchPrefix("name")).toBeNull();
     expect(matchPrefix("n")).toBeNull();
     expect(matchPrefix("c\ttext")).toEqual({ kind: "clip", text: "text" });
+  });
+
+  it("qr tile encodes plain text and defers to other prefixes", () => {
+    expect(qrTileContent("hello world")).toBe("hello world");
+    expect(qrTileContent("qr https://example.com")).toBe("https://example.com");
+    expect(qrTileContent("qr")).toBeNull();
+    expect(qrTileContent("qr ")).toBeNull();
+    expect(qrTileContent("c")).toBeNull();
+    expect(qrTileContent("   ")).toBeNull();
+    expect(qrTileContent("c 密码")).toBeNull();
+    expect(qrTileContent("f report.pdf")).toBeNull();
   });
 
   it("recognises pasted URLs and Windows paths by shape only", () => {

@@ -69,9 +69,10 @@ import { TopBar } from "./components/TopBar";
 import { SearchBanners } from "./components/SearchBanners";
 import { SearchBody } from "./components/SearchBody";
 import { StatusBar } from "./components/StatusBar";
+import { ViewTiles } from "./components/ViewTiles";
 import { ActionMenu } from "./components/ActionMenu";
 import { dockEntries as dockEntriesOf } from "./lib/dock";
-import { FILE_PREFIX, QR_PREFIX, matchPrefix } from "./lib/launcherSearch";
+import { FILE_PREFIX, QR_PREFIX, matchPrefix, qrTileContent } from "./lib/launcherSearch";
 import { buildLauncherRows } from "./lib/searchRows";
 import {
   handleActionMenuKey,
@@ -890,6 +891,23 @@ export function App() {
     [view, openHistoryView, openNotesView, openSkillsView, focusInput],
   );
 
+  /** A view tile: opens its view, or returns to the launch list when that
+   * view is already showing. */
+  const toggleView = useCallback(
+    (next: "history" | "notes" | "skills") => {
+      if (view === next) {
+        setView("search");
+        setQuery("");
+        requestAnimationFrame(focusInput);
+        return;
+      }
+      if (next === "history") openHistoryView();
+      else if (next === "notes") openNotesView();
+      else openSkillsView();
+    },
+    [view, openHistoryView, openNotesView, openSkillsView, focusInput],
+  );
+
   // ----- row helpers ------------------------------------------------------
   /** Opens an Everything hit with its default program. */
   const openFileHit = useCallback(async (hit: FileHit) => {
@@ -962,6 +980,19 @@ export function App() {
   const openQr = useCallback((text: string, label?: string) => {
     setOverlay({ kind: "qr", text, label: label ?? "二维码" });
   }, []);
+
+  /** The QR tile: encodes the search text straight away; with nothing to
+   * encode it seeds `qr ` so the user types the content and presses Enter. */
+  const openQrTile = useCallback(() => {
+    const text = qrTileContent(query);
+    if (text) {
+      openQr(text);
+      return;
+    }
+    setView("search");
+    setQuery("qr ");
+    requestAnimationFrame(focusInput);
+  }, [query, openQr, focusInput]);
 
   /** A note to QR code: the backend expands {date}/{time}/{clipboard}. */
   const openNoteQr = useCallback((note: NoteItem) => {
@@ -1527,6 +1558,14 @@ export function App() {
             onTogglePinned={() => setPinned((value) => !value)}
             hotkey={config.hotkey}
             onOpenSettings={() => openSettings("shortcuts")}
+          />
+
+          <ViewTiles
+            view={view}
+            onClipboard={() => toggleView("history")}
+            onNotes={() => toggleView("notes")}
+            onSkills={() => toggleView("skills")}
+            onQr={openQrTile}
           />
 
           <SearchBanners

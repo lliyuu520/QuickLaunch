@@ -526,6 +526,48 @@ textarea {
   text-overflow: ellipsis;
 }
 
+/* ----- built-in views: one always-present row of tiles under the search box ----- */
+
+.view-tiles {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 8px 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Same block as a dock slot: icon over the name, no card frame. */
+.view-tile {
+  width: 96px;
+  min-height: 54px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.view-tile:hover {
+  background: var(--accent-soft);
+}
+
+/* The view that is showing keeps its tile lit. */
+.view-tile.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.view-tile.is-on .dock-name {
+  color: var(--accent);
+}
+
 /* ----- empty states & banners ----- */
 
 .empty {
